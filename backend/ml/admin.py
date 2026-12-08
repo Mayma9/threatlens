@@ -1,8 +1,8 @@
 """Model versions in the Django admin (US15, FR-26): the administrator reviews the metrics and activates a version.
 
-Versions are created by the training commands (train_m1) and kept as history: they cannot be added, edited
-or deleted here. Activating a version deactivates the other versions of the same task; the next scoring
-(pipeline run or score_m1) uses it.
+Versions are created by the training commands (train_m1, cluster_m3) and kept as history: they cannot be
+added, edited or deleted here. Activating a version deactivates the other versions of the same task; the next
+scoring (pipeline run or score_m1) uses it. Activating an M3 version writes its clusters to the threat groups.
 """
 
 import json
@@ -10,6 +10,7 @@ import json
 from django.contrib import admin, messages
 from django.utils.html import format_html, format_html_join
 
+from .clustering import apply_clusters
 from .models import MLModel, MLTask
 from .scoring import artifact_path
 
@@ -21,6 +22,10 @@ KEY_METRICS = [
     ("accuracy", "Accuracy"),
     ("right_or_one_class_away", "Right or one class away"),
     ("pr_auc", "PR-AUC"),
+    ("silhouette", "Silhouette score"),
+    ("random_silhouette", "Silhouette on random matrices"),
+    ("n_clusters", "Clusters"),
+    ("groups_clustered", "Groups clustered"),
     ("periods.test", "Test period"),
     ("sizes.test", "Test CVEs"),
     ("features", "Features"),
@@ -60,7 +65,7 @@ class MLModelAdmin(admin.ModelAdmin):
     fieldsets = (
         ("Version", {"fields": ("name", "version", "task", "algorithm", "trained_at", "is_active", "activation",
                                 "artifact", "file_on_this_machine")}),
-        ("Metrics on the test period", {"fields": ("metrics_summary", "all_metrics")}),
+        ("Metrics", {"fields": ("metrics_summary", "all_metrics")}),
     )
     readonly_fields = ("name", "version", "task", "algorithm", "trained_at", "is_active", "activation", "artifact",
                        "file_on_this_machine", "metrics_summary", "all_metrics")
@@ -91,6 +96,8 @@ class MLModelAdmin(admin.ModelAdmin):
             return f"macro-F1 {obj.metrics['macro_f1']:.3f}"
         if obj.metrics.get("pr_auc") is not None:
             return f"PR-AUC {obj.metrics['pr_auc']:.3f}"
+        if obj.metrics.get("silhouette") is not None:
+            return f"silhouette {obj.metrics['silhouette']:.3f}"
         return "-"
 
     @admin.display(description="Model file on this machine", boolean=True)
@@ -136,10 +143,14 @@ class MLModelAdmin(admin.ModelAdmin):
         previous = MLModel.objects.filter(task=model.task, is_active=True).first()
         model.activate()
         self.log_change(request, model, f"Activated (previous active version: {previous or 'none'})")
-        now = " To predict now: python manage.py score_m1." if model.task == MLTask.SEVERITY else ""
+        if model.task == MLTask.CLUSTERING:
+            written = apply_clusters(model)
+            effect = f"The threat groups now show its clusters ({written} groups clustered)."
+        else:
+            now = " To predict now: python manage.py score_m1." if model.task == MLTask.SEVERITY else ""
+            effect = f"The next pipeline run predicts with it.{now}"
         self.message_user(
             request,
-            f"Version {model} is now active for {model.get_task_display()} (previous: {previous or 'none'}). "
-            f"The next pipeline run predicts with it.{now}",
+            f"Version {model} is now active for {model.get_task_display()} (previous: {previous or 'none'}). {effect}",
             messages.SUCCESS,
         )

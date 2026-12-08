@@ -32,6 +32,8 @@
           {% with section=request.resolver_match.app_name %}
           <li class="nav-item"><a class="nav-link{% if section == 'cti' %} active{% endif %}"
               {% if section == 'cti' %}aria-current="page"{% endif %} href="{% url 'cti:search' %}">Vulnerabilities</a></li>
+          <li class="nav-item"><a class="nav-link{% if section == 'groups' %} active{% endif %}"
+              {% if section == 'groups' %}aria-current="page"{% endif %} href="{% url 'groups:list' %}">Threat groups</a></li>
           <li class="nav-item"><a class="nav-link{% if section == 'watchlist' %} active{% endif %}"
               {% if section == 'watchlist' %}aria-current="page"{% endif %} href="{% url 'watchlist:list' %}">Watchlist</a></li>
           <li class="nav-item"><a class="nav-link{% if section == 'alerts' %} active{% endif %}"

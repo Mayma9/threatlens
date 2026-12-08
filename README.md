@@ -59,12 +59,14 @@ backend/               Django project
                        admin look (admin/base_site.html overrides Django's)
     static/accounts/   ThreatLens theme: lens.css (shared), threatlens.css (console), admin.css;
                        js/alerts.js shows messages and errors with SweetAlert2
-  cti/                 vulnerabilities, CVSS, KEV, CWE, ATT&CK, threat groups, IOCs
+  cti/                 vulnerabilities, CVSS, KEV, CWE, ATT&CK, threat groups, IOCs; pages
+                       Vulnerabilities and Threat groups
   watchlist/           products, aliases, watchlist items
   alerts/              alerts, status history, remediation plans
   pipeline/            pipeline runs, ingestion tasks, run_pipeline command
     connectors/        base connector interface + one connector per source
-  ml/                  model versions and predictions
+  ml/                  model versions and predictions; m1.py (severity), m3.py (clustering of the
+                       threat groups) and the commands train_m1, score_m1, cluster_m3
 warehouse/
   init/                database initialization (dw schema, Power BI read-only user)
   sql/                 constellation DDL + SQL refresh scripts (ELT) + OLAP queries
@@ -127,10 +129,11 @@ Open http://localhost:8000 and log in as `analyst1` or `ciso1`.
 |---|---|---|
 | Vulnerability search | `/vulnerabilities/` | US03 |
 | Enriched CVE record: CVSS scores by provider, effective severity, EPSS, KEV, CWE, affected products | `/vulnerabilities/CVE-2024-3400/` (or a click on a search result) | US04 |
+| Threat groups of ATT&CK: aliases, techniques, software, cluster of similar groups (model M3) with the closest groups first | `/groups/`, `/groups/G0007/` | US17 |
 | Watchlist and product aliases | `/watchlist/` | US07 |
 | Prioritized alerts: open alerts sorted by priority score, filters, status / assignee / comment, history, score explained | `/alerts/` | US11 |
 | Weekly remediation plan: the analyst selects open alerts and submits the plan, a CISO approves it or requests changes (log in as `ciso1`) | `/plans/` | US14 |
-| Model versions: task, algorithm, metrics and training date of each version; the administrator activates the version used for scoring (log in as `admin1`) | `/admin/ml/mlmodel/` | US15 |
+| Model versions: task, algorithm, metrics and training date of each version; the administrator activates the version used for scoring, or the clusters shown for M3 (log in as `admin1`) | `/admin/ml/mlmodel/` | US15 |
 
 ## ETL pipeline
 
@@ -193,6 +196,15 @@ docker compose run --rm etl python manage.py score_m1              # predicts no
 
 `train_m1` learns from the CVSS 3.x scores of the CNAs and of the independent analysts (CISA ADP, else the NVD): the two do not score alike, so M1 learns both and predicts the analyst's score for a CVE without score. The settings are chosen on the validation period (Jul 2024 – Jun 2025). The test period (from Jul 2025, the same as the Sprint 1 baseline) is measured twice: with a strict split (a model trained before it, never retrained) and with a model retrained each quarter; `--quick` skips the second measure (about 3 times faster). The model is then refit on every labelled CVE. The file goes to `ml/models/m1_severity_v<N>.joblib` (git-ignored) and the version with its metrics (macro-F1, F1 by class, confusion matrix, scores by scorer, by quarter and by confidence) to the table `ml_mlmodel` and `ml/models/m1_severity_v<N>_metrics.json` (git-ignored too: each machine numbers its own versions, so a first training never overwrites a tracked file). The results reported at Validation 3 stay in Git as `ml/models/m1_final_metrics.json`. Without `--activate`, the new version is kept but not used: the administrator reviews its metrics and activates it in the Django admin (*Machine learning → ML models*, action *Activate the selected version*, US15); the next scoring uses it. **Retrain every quarter:** new CNAs appear and scoring habits change. The notebook `ml/notebooks/m1_final.ipynb` explains the choices and the results.
 
+**Similar threat groups (US17, model M3).** M3 groups the ATT&CK threat groups by the techniques they use (FR-25): binary group × technique matrix (a sub-technique counts as its parent technique), Jaccard distance, hierarchical clustering with complete linkage; the number of clusters is the one with the best silhouette score among those whose largest cluster keeps at most 25 % of the groups. Groups with fewer than 5 known techniques are not clustered. The page of a group (`/groups/`) shows the other groups of its cluster, the closest first, and the signature techniques of the cluster. M3 is not part of the pipeline run: run it after loading ATT&CK, then again after each ATT&CK release (about twice a year).
+
+```bash
+docker compose run --rm etl python manage.py run_pipeline --source attack   # if not loaded yet
+docker compose run --rm etl python manage.py cluster_m3 --activate         # clusters the groups (a few seconds)
+```
+
+The version and its metrics (silhouette, the same score on random matrices, cluster sizes and signatures) go to `ml_mlmodel`, the cluster of each group to `ml/models/m3_clustering_v<N>.joblib` (git-ignored) and, when the version is active, to `cti_threatgroup.cluster_id`. Without `--activate` the version is kept but not shown; activating a version in the admin writes its clusters. **Result (ATT&CK of December 2026):** 34 clusters of 152 groups, silhouette 0.054 against 0.033 on random matrices: the clusters reflect real similarities, but the structure is weak, so the console presents a cluster as a list of groups to compare, not as a proven family. The notebook `ml/notebooks/m3_clustering.ipynb` explains the choices and gives the clusters for the qualitative review with the supervisor.
+
 **Warehouse (UC21).** The last step of each run rebuilds the `dw` schema by SQL (constellation schema, read by Power BI). By hand, and the FR-20 queries:
 
 ```bash
@@ -241,7 +253,7 @@ py -3.13 -m venv .venv
 .venv\Scripts\python.exe -m jupyterlab
 ```
 
-Open `ml/notebooks/m1_baseline.ipynb` (Sprint 1), `m1_improvement.ipynb`, `m1_final.ipynb` (Sprint 3, after `train_m1`) or `m2_exploitation.ipynb` (Sprint 3) and choose **Kernel → Restart Kernel and Run All Cells**. The first run of `m2_exploitation.ipynb` downloads 48 dated EPSS files (about 90 MB) into `data/staging/epss/`, which Git ignores; later runs reuse them. Running a notebook rewrites its outputs: do not commit the modified `.ipynb` or metrics files unless that is intended.
+Open `ml/notebooks/m1_baseline.ipynb` (Sprint 1), `m1_improvement.ipynb`, `m1_final.ipynb` (Sprint 3, after `train_m1`), `m2_exploitation.ipynb` (Sprint 3) or `m3_clustering.ipynb` (Sprint 4, after loading ATT&CK) and choose **Kernel → Restart Kernel and Run All Cells**. The first run of `m2_exploitation.ipynb` downloads 48 dated EPSS files (about 90 MB) into `data/staging/epss/`, which Git ignores; later runs reuse them. Running a notebook rewrites its outputs: do not commit the modified `.ipynb` or metrics files unless that is intended.
 
 ## Contributing
 

@@ -1,0 +1,86 @@
+{% extends "accounts/base.html" %}
+{% block title %}Threat groups{% endblock %}
+{% block content %}
+<h1 class="tl-page-title">Threat groups</h1>
+<p class="tl-muted">The {{ total }} groups of MITRE ATT&amp;CK loaded by the pipeline, with their aliases, techniques and software.
+  Groups of the same cluster use similar techniques (model M3).</p>
+
+<section class="tl-panel p-4 mt-3">
+  {% if model %}
+  <p class="small mb-3"><span class="tl-label d-inline me-2">Clusters</span>{{ model }}, {{ model.trained_at|date:"d M Y" }}:
+    {{ model.metrics.n_clusters }} clusters of {{ model.metrics.groups_clustered }} groups, silhouette {{ model.metrics.silhouette }}
+    (random matrices: {{ model.metrics.random_silhouette }}).
+    <span class="tl-muted">The structure is weak: read a cluster as a list of groups to compare, not as a proven family.</span></p>
+  {% else %}
+  <p class="small tl-muted mb-3">No active M3 version yet: the groups have no cluster. An administrator runs
+    <code>python manage.py cluster_m3 --activate</code>.</p>
+  {% endif %}
+  <form method="get" class="row g-3" role="search">
+    <div class="col-md-6">
+      <label for="q" class="form-label">Group</label>
+      <input type="search" id="q" name="q" value="{{ query }}" class="form-control" placeholder="Name, alias or ATT&amp;CK id, e.g. Fancy Bear or G0007">
+    </div>
+    <div class="col-md-4">
+      <label for="cluster" class="form-label">Cluster</label>
+      <select id="cluster" name="cluster" class="form-select">
+        <option value="">Every cluster</option>
+        {% for item in clusters %}<option value="{{ item.cluster_id }}"{% if cluster == item.cluster_id|stringformat:"s" %} selected{% endif %}>Cluster {{ item.cluster_id }} ({{ item.size }} group{{ item.size|pluralize }})</option>{% endfor %}
+        <option value="{{ not_clustered }}"{% if cluster == not_clustered %} selected{% endif %}>Not clustered</option>
+      </select>
+    </div>
+    <div class="col-md-2 d-flex align-items-end gap-2">
+      <button type="submit" class="btn btn-primary"><i class="bi bi-search"></i> Search</button>
+      <a class="btn btn-outline-light" href="{% url 'groups:list' %}">Clear</a>
+    </div>
+  </form>
+</section>
+
+<div class="d-flex justify-content-between align-items-baseline mt-4 mb-2">
+  <h2 class="h6 mb-0">{{ page.paginator.count }} group{{ page.paginator.count|pluralize }}</h2>
+  {% if page.paginator.num_pages > 1 %}<span class="small tl-muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>{% endif %}
+</div>
+
+<section class="tl-panel overflow-hidden">
+  {% if page.object_list %}
+  <div class="table-responsive">
+    <table class="table tl-table align-middle mb-0">
+      <thead>
+        <tr>
+          <th scope="col">Group</th>
+          <th scope="col" class="d-none d-lg-table-cell">Also known as</th>
+          <th scope="col" class="text-end">Techniques</th>
+          <th scope="col" class="text-end d-none d-md-table-cell">Software</th>
+          <th scope="col">Cluster</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for group in page.object_list %}
+        <tr>
+          <td class="text-nowrap"><a class="tl-cve__id" href="{% url 'groups:detail' group.group_id %}">{{ group.name }}</a>
+            <span class="tl-muted small ms-1">{{ group.group_id }}</span></td>
+          <td class="d-none d-lg-table-cell small tl-muted">{{ group.aliases|slice:":3"|join:", " }}{% if group.aliases|length > 3 %} and {{ group.aliases|length|add:"-3" }} more{% endif %}</td>
+          <td class="text-end">{{ group.technique_count }}</td>
+          <td class="text-end d-none d-md-table-cell">{{ group.software_count }}</td>
+          <td>{% if group.cluster_id is not None %}<a class="tl-cluster" href="?cluster={{ group.cluster_id }}">Cluster {{ group.cluster_id }}</a>{% else %}<span class="tl-muted small">Not clustered</span>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="p-4">
+    <h2 class="h6">No group</h2>
+    <p class="tl-muted mb-0">{% if total %}No group matches this search. Try another name or clear the filters.{% else %}No ATT&amp;CK data yet: the pipeline loads it with the source <code>attack</code>.{% endif %}</p>
+  </div>
+  {% endif %}
+</section>
+
+{% if page.paginator.num_pages > 1 %}
+<nav class="mt-3" aria-label="Pages of threat groups">
+  <ul class="pagination pagination-sm">
+    {% if page.has_previous %}<li class="page-item"><a class="page-link" href="?{{ query_string }}{% if query_string %}&amp;{% endif %}page={{ page.previous_page_number }}">Previous</a></li>{% endif %}
+    {% if page.has_next %}<li class="page-item"><a class="page-link" href="?{{ query_string }}{% if query_string %}&amp;{% endif %}page={{ page.next_page_number }}">Next</a></li>{% endif %}
+  </ul>
+</nav>
+{% endif %}
+{% endblock %}
