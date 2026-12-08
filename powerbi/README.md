@@ -25,10 +25,11 @@ To refresh the report with the latest data: run the pipeline (or `docker compose
 |---|---|
 | `threatlens_exposure.pbix` | First report (US09): vulnerability volume, severity and exposure |
 | `check_kpis.sql` | Expected values of the report cards, computed in SQL (data-quality check of the report) |
-| `threatlens_decision.pbix` | Decision report (US12): threat activity, remediation, drill-down (the ML page is not built yet) |
+| `threatlens_decision.pbix` | Decision report (US12): threat activity, remediation, drill-down, ML models |
 | `check_threat_activity.sql` | Expected values of the *Threat activity* page of the decision report, computed in SQL |
 | `check_remediation.sql` | Expected values of the *Remediation* page (KEV delay, alerts), computed in SQL |
 | `check_drilldown.sql` | Expected values of the *Drill-down* page (top vendors, CWEs of the first vendor), computed in SQL |
+| `check_ml.sql` | Expected values of the *ML models* page (metrics of the active M1 version), computed in SQL |
 
 ## Report `threatlens_exposure.pbix` (US09)
 
@@ -108,7 +109,7 @@ Severity colors (same as the console): CRITICAL `#FF6B6B`, HIGH `#F5B544`, MEDIU
 
 ## Report `threatlens_decision.pbix` (US12)
 
-Decision report for the CISO. It is a separate file from `threatlens_exposure.pbix` because a `.pbix` is binary and cannot be merged by Git. Same connection as above (Import mode, `powerbi_reader`). Pages: **Threat activity**, **Remediation**, **Drill-down**; the ML page is not built yet (see `docs/decisions.md`). In Import mode the file stores a copy of the loaded columns (public CVE, product and IOC metadata, no secret), about 23 MB.
+Decision report for the CISO. It is a separate file from `threatlens_exposure.pbix` because a `.pbix` is binary and cannot be merged by Git. Same connection as above (Import mode, `powerbi_reader`). Pages: **Threat activity**, **Remediation**, **Drill-down**, **ML models**. In Import mode the file stores a copy of the loaded columns (public CVE, product and IOC metadata, no secret), about 23 MB.
 
 After each pipeline run, click **Refresh** for the whole report: tables loaded at different times do not match (for example a CVE published after the last load of `dim_date` disappears from the Remediation page).
 
@@ -122,6 +123,7 @@ After each pipeline run, click **Refresh** for the whole report: tables loaded a
 | `fact_alert` | one per alert | `is_overdue` is true only for open alerts |
 | `dim_product`, `dim_vulnerability`, `dim_weakness` | dimensions | Only `product_key`, `vendor`, `product`; `vuln_key`, `cve_id`; `weakness_key`, `cwe_id`, `name` |
 | `dim_date`, `dim_malware`, `dim_threat_type`, `dim_alert_status` | dimensions | |
+| `ml_model_metric` | one per numeric metric × model version | No relationship: the ML measures filter it on `task`, `is_active` and `metric` |
 
 `dim_indicator` is **not loaded**: it holds the IOC values, which are never shown or opened (risk R9). The tables are renamed without the `dw` prefix that Power BI adds (`fact_ioc`, not `dw fact_ioc`), so the measures below can be copied as they are.
 
@@ -180,9 +182,17 @@ Priority band order = SWITCH ( TRUE (), fact_alert[priority_score] >= 75, 1, fac
 
 -- in fact_vulnerability
 CVEs = DISTINCTCOUNT ( fact_vulnerability[vuln_key] )
+
+-- in ml_model_metric (active SEVERITY version, that is M1)
+M1 macro-F1 strict = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "macro_f1" )
+M1 macro-F1 retrained = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "retrained_each_quarter.macro_f1" )
+M1 macro-F1 predicted CVEs = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "by_scorer.not scored by the CNA.macro_f1" )
+M1 target = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "target_macro_f1" )
+M1 target status = IF ( CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "meets_target" ) = 1, "Target reached", "Target not reached" )
+M1 version = CALCULATE ( MAX ( ml_model_metric[model] ) & " v" & MAX ( ml_model_metric[version] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE () )
 ```
 
-`Families` uses `DISTINCTCOUNTNOBLANK`: `DISTINCTCOUNT` would count the empty family as one more family, unlike SQL `count(DISTINCT ...)`. `KEV CVEs` and `Median days to KEV` count each CVE once (one row per CVE × product). `MTTR (days)` counts FIXED alerts only (FR-22). Format: the `%` measures as percentage with 1 decimal; `Average confidence`, `Median days to KEV`, `MTTR (days)` and `Priority score` with 1 decimal; the others as whole numbers.
+`Families` uses `DISTINCTCOUNTNOBLANK`: `DISTINCTCOUNT` would count the empty family as one more family, unlike SQL `count(DISTINCT ...)`. `KEV CVEs` and `Median days to KEV` count each CVE once (one row per CVE × product). `MTTR (days)` counts FIXED alerts only (FR-22). Format: the `%` measures as percentage with 1 decimal; `Average confidence`, `Median days to KEV`, `MTTR (days)` and `Priority score` with 1 decimal; the four M1 macro-F1 and target measures with 3 decimals; the others as whole numbers.
 
 ### Pages
 
@@ -191,6 +201,7 @@ CVEs = DISTINCTCOUNT ( fact_vulnerability[vuln_key] )
 | **Threat activity** | Cards: `IOCs`, `Families`, `Average confidence`, `% IOCs without family`. Clustered bar chart *Top 10 malware families (IOCs)*: Y = `dim_malware[family]`, X = `IOCs` (visual filters: Top N 10 on `family` by `IOCs`, `fact_ioc[malware_key]` is not blank). Clustered bar chart *IOCs by threat type*: Y = `dim_threat_type[label]`, X = `IOCs`. Clustered column chart *IOCs by first-seen day*: X = `dim_date[full_date]`, Y = `IOCs`, no date filter (each ThreatFox load returns the IOCs first seen in the last 7 days). A text box explains the source, "Unknown Loader", the IOCs without family and risk R9. |
 | **Remediation** | Page filter: `dim_date[year]` ≥ 2023 (acts on `fact_kev` only). Top, alerts: cards `Open alerts`, `Overdue alerts`, `Fixed alerts`, `MTTR (days)`; stacked bar chart *Open alerts by priority and status*: Y = `fact_alert[Priority band]`, X = `Open alerts`, legend = `dim_alert_status[label]`; table *Overdue alerts*: `dim_vulnerability[cve_id]`, `dim_product[vendor]`, `dim_product[product]`, `dim_alert_status[label]`, `Priority score` (visual filter `fact_alert[is_overdue]` = True, sorted by `Priority score`, totals off); a text box on the demo data. Bottom, KEV delay: cards `KEV CVEs`, `Median days to KEV`, `% KEV within 30 days`, `% KEV before publication`; clustered column chart *KEV CVEs by delay after publication*: X = `fact_kev[KEV delay]`, Y = `KEV CVEs`; line and clustered column chart *KEV CVEs and median delay by publication year*: X = `dim_date[year]` (categorical), columns = `KEV CVEs`, line = `Median days to KEV` (secondary axis); a text box (source, "before publication", recent years, all-time median on the exposure report). |
 | **Drill-down** | Clustered bar chart *CVEs by vendor, then CWE, then CVE*: Y = `dim_product[vendor]`, then `dim_weakness[cwe_id]`, then `dim_vulnerability[cve_id]`; X = `CVEs` (visual filters: `dim_product[product_key]` is not 0, Top N 10 on `vendor` by `CVEs`). Drill with the arrows of the visual. A text box explains how to drill, risk R10 and the missing technique level. |
+| **ML models** | Cards: `M1 macro-F1 strict`, `M1 macro-F1 retrained`, `M1 macro-F1 predicted CVEs`, `M1 target`, `M1 target status`, `M1 version`. Clustered bar chart *M1 macro-F1 against the 0.70 target*: X = `M1 macro-F1 strict`, `M1 macro-F1 retrained`, `M1 macro-F1 predicted CVEs`, X axis from 0 to 1, data labels on; *Analytics → X-Axis constant line* named `Target 0.70` at 0.7, data label style *Name*. A text box on M1 (test period, strict split and quarterly retraining, CVEs without a CNA score, target not reached, source). A text box *M2 against EPSS*: M2 is not in the warehouse yet (#21), with the results of the M2 notebook (#65). |
 
 **IOCs without family.** The ThreatFox connector stores no family when ThreatFox gives an empty value or `unknown` (`UNKNOWN_MALWARE` in `backend/pipeline/connectors/threatfox.py`), and counts these IOCs in the quality report of the run (`without_malware_family`). They are counted in `IOCs` and in their own card, and left out of the top 10. "Unknown Loader" is a ThreatFox catch-all label for loaders not attributed to a known family; it is kept as a family.
 
@@ -198,7 +209,9 @@ CVEs = DISTINCTCOUNT ( fact_vulnerability[vuln_key] )
 
 **Unknown CWE.** On the Drill-down page, `unknown` (weakness key 0) groups the CVEs whose record names no CWE, for example more than half of the Linux CVEs on the local warehouse in November 2026.
 
-**Checks.** With no filter selected and no drill, each page must show the values of its SQL file: `check_threat_activity.sql`, `check_remediation.sql` (part 1: KEV delay, part 2: alerts), `check_drilldown.sql`. Run one with `docker compose exec -T db psql -U threatlens -d threatlens < powerbi/<file>.sql` (in Windows PowerShell: `Get-Content powerbi\<file>.sql -Raw | docker compose exec -T db psql -U threatlens -d threatlens`). If two families tie for the 10th place, Power BI shows both while SQL shows one.
+**ML metrics.** `dw.ml_model_metric` holds one row per numeric metric of each model version, copied from `ml_mlmodel.metrics` at each warehouse refresh. Nested keys are joined with `.` (for example `retrained_each_quarter.macro_f1`, `by_scorer.not scored by the CNA.macro_f1`) and list items get `[n]`; booleans become 1 or 0 (`meets_target`); text metrics are left out. The measures read the active version only: after a new M1 version is activated, run `refresh_warehouse`, then **Refresh** in Power BI. M2 has no version in the warehouse yet (#21), so its text box gives the notebook results.
+
+**Checks.** With no filter selected and no drill, each page must show the values of its SQL file: `check_threat_activity.sql`, `check_remediation.sql` (part 1: KEV delay, part 2: alerts), `check_drilldown.sql`, `check_ml.sql`. Run one with `docker compose exec -T db psql -U threatlens -d threatlens < powerbi/<file>.sql` (in Windows PowerShell: `Get-Content powerbi\<file>.sql -Raw | docker compose exec -T db psql -U threatlens -d threatlens`). If two families tie for the 10th place, Power BI shows both while SQL shows one.
 
 ## Troubleshooting
 
@@ -231,6 +244,6 @@ SQL
 | Delay between publication and KEV addition | Median of `days_to_kev` over distinct KEV CVEs (the median, because CVEs added when the catalog started in 2021 are years old); on the decision report, for the CVEs published since 2023, with the share added within 30, 90 and 180 days | `Median days to KEV`, `Median days to KEV by date added`; `% KEV within 30 days` (report `threatlens_decision.pbix`) | `fact_vulnerability`, `dim_date` (KEV added); `fact_kev`, `dim_date` (published) |
 | Open alerts by priority and status, mean time to remediate, overdue alerts | Open alerts (NEW, IN_PROGRESS) by priority band and status; mean days from creation to FIXED; open alerts past their due date | `Open alerts`, `MTTR (days)`, `Overdue alerts` (report `threatlens_decision.pbix`) | `fact_alert`, `dim_alert_status` |
 | IOC volume by malware family | IOCs by first-seen day, malware family and threat type (ThreatFox); IOCs without family counted apart | `IOCs`, `Families`, `% IOCs without family` (report `threatlens_decision.pbix`) | `fact_ioc`, `dim_malware`, `dim_threat_type`, `dim_date` (first seen) |
-| Performance of M1 and M2 | Sprint 3–4: table `dw.ml_model_metric` to build first (see `docs/decisions.md`) | | ML metrics |
+| Performance of M1 and M2 | M1: macro-F1 of the active version (strict split, retrained each quarter, CVEs without a CNA score) against the indicative 0.70 target (FR-23). M2: not in the warehouse yet (#21) | `M1 macro-F1 strict`, `M1 macro-F1 retrained`, `M1 macro-F1 predicted CVEs`, `M1 target status` (report `threatlens_decision.pbix`) | `ml_model_metric` |
 
 `Watchlist CVEs` counts only the CVEs that have an alert. For CVEs loaded before a product was added to the watchlist, run `generate_alerts --since` first (see the main README).
