@@ -6,7 +6,8 @@
 
 The settings are chosen on the validation period; the test period is measured with a strict split and with
 a model retrained each quarter; then the model is refit on every labelled CVE (ml/m1.py: train).
-The file goes to ml/models/ (git-ignored), the version and its metrics to ml_mlmodel.
+The model file and its metrics file go to ml/models/ (git-ignored: each machine numbers its own
+versions), the version and its metrics to ml_mlmodel.
 The notebook ml/notebooks/m1_final.ipynb explains the choices with the same code.
 Retrain every quarter: the scoring habits of the CNAs change and new CNAs appear.
 """
