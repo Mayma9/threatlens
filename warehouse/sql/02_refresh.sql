@@ -11,7 +11,7 @@ TRUNCATE
     dw.fact_vulnerability, dw.fact_alert, dw.fact_ioc, dw.bridge_cve_technique,
     dw.dim_date, dw.dim_source, dw.dim_vulnerability, dw.dim_product,
     dw.dim_weakness, dw.dim_severity, dw.dim_alert_status, dw.dim_technique,
-    dw.dim_indicator, dw.dim_malware, dw.dim_threat_type;
+    dw.dim_indicator, dw.dim_malware, dw.dim_threat_type, dw.ml_model_metric;
 
 -- ============================================================ dimensions
 
@@ -230,6 +230,44 @@ SELECT
 FROM public.cti_indicator i
 JOIN dw.dim_threat_type tt ON tt.label = i.threat_type
 CROSS JOIN (SELECT source_key FROM dw.dim_source WHERE name = 'threatfox') AS src;
+
+-- ============================================================ machine learning (#62)
+
+-- One row per numeric metric of each model version (ml_mlmodel.metrics): Power BI cannot read the public
+-- schema (FR-21). A nested key becomes a dotted path (retrained_each_quarter.macro_f1), a list item gets its
+-- position (by_confidence[0].macro_f1), a true/false metric becomes 1/0 (meets_target); texts are left out.
+INSERT INTO dw.ml_model_metric (model_key, model, version, task, is_active, trained_date, metric, value)
+WITH RECURSIVE node (model_id, path, value) AS (
+    SELECT m.id, e.key, e.value
+    FROM public.ml_mlmodel m
+    CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(m.metrics) = 'object' THEN m.metrics ELSE '{}' END) AS e
+  UNION ALL
+    SELECT n.model_id, child.path, child.value
+    FROM node n
+    CROSS JOIN LATERAL (
+        SELECT n.path || '.' || o.key AS path, o.value
+        FROM jsonb_each(CASE WHEN jsonb_typeof(n.value) = 'object' THEN n.value ELSE '{}' END) AS o
+        UNION ALL
+        SELECT n.path || '[' || (a.position - 1) || ']', a.value
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(n.value) = 'array' THEN n.value ELSE '[]' END)
+             WITH ORDINALITY AS a (value, position)
+    ) AS child
+)
+SELECT
+    m.id,
+    m.name,
+    m.version,
+    m.task,
+    m.is_active,
+    (m.trained_at AT TIME ZONE 'UTC')::date,
+    n.path,
+    CASE WHEN jsonb_typeof(n.value) = 'boolean'
+         THEN CASE WHEN n.value = 'true'::jsonb THEN 1.0 ELSE 0.0 END
+         ELSE (n.value #>> '{}')::double precision
+    END
+FROM node n
+JOIN public.ml_mlmodel m ON m.id = n.model_id
+WHERE jsonb_typeof(n.value) IN ('number', 'boolean');
 
 ANALYZE dw.fact_vulnerability;
 ANALYZE dw.fact_alert;
