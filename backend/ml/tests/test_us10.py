@@ -4,14 +4,16 @@ import io
 import json
 import tempfile
 from datetime import datetime, timedelta, timezone
+from fnmatch import fnmatch
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
+from django.conf import settings
 from django.core.management import call_command
 from django.db import connection
-from django.test import TestCase, override_settings
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone as django_timezone
 
@@ -325,6 +327,25 @@ class TrainCommandTests(TestCase):
         second = MLModel.objects.get(version="2")
         self.assertFalse(second.is_active)  # a new version is not active by default
         self.assertNotIn("retrained_each_quarter", second.metrics)  # --quick
+
+
+class TrainOutputFilesTests(SimpleTestCase):
+    """Each database numbers its own versions: the files of train_m1 must never overwrite a tracked file."""
+
+    def ignored(self, path):
+        lines = (settings.REPO_DIR / ".gitignore").read_text(encoding="utf-8").splitlines()
+        patterns = [line.strip() for line in lines if line.strip() and not line.startswith(("#", "!"))]
+        return any(fnmatch(path, pattern) for pattern in patterns)
+
+    def test_model_and_metrics_files_are_git_ignored(self):
+        for name in ("m1_severity_v1.joblib", "m1_severity_v1_metrics.json", "m1_severity_v12_metrics.json"):
+            self.assertTrue(self.ignored(f"ml/models/{name}"), name)
+
+    def test_results_of_the_final_model_stay_in_git(self):
+        path = "ml/models/m1_final_metrics.json"
+        self.assertFalse(self.ignored(path))
+        metrics = json.loads((settings.REPO_DIR / path).read_text(encoding="utf-8"))
+        self.assertEqual((metrics["macro_f1"], metrics["trained_on"]), (0.571, "2026-11-16"))
 
 
 class ScoringTests(TestCase):

@@ -45,6 +45,9 @@ data/staging/*
 # --- ML artifacts (trained models are versioned through ml_models metadata, not Git) ---
 ml/models/*.joblib
 ml/models/*.pkl
+# Metrics written by train_m1 next to each model file: each machine numbers its own versions.
+# The results of the final M1 notebook stay in Git as ml/models/m1_final_metrics.json.
+ml/models/m1_severity_v*_metrics.json
 
 # --- Power BI (keep .pbix, ignore temporary and cache files) ---
 powerbi/**/*.pbix.bak
