@@ -1,0 +1,113 @@
+{% extends "accounts/base.html" %}
+{% block title %}{{ group.name }}{% endblock %}
+{% block content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb tl-breadcrumb">
+    <li class="breadcrumb-item"><a href="{% url 'groups:list' %}">Threat groups</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ group.name }}</li>
+  </ol>
+</nav>
+
+<h1 class="tl-page-title">{{ group.name }} <span class="tl-tag align-middle">{{ group.group_id }}</span>
+  {% if group.cluster_id is not None %}<a class="tl-cluster align-middle" href="{% url 'groups:list' %}?cluster={{ group.cluster_id }}">Cluster {{ group.cluster_id }}</a>{% endif %}</h1>
+<p class="tl-muted mb-0">
+  {% if group.aliases %}Also known as {{ group.aliases|join:", " }}.{% else %}No other name known.{% endif %}
+  <a class="ms-2" href="{{ attack_url }}" target="_blank" rel="noopener">ATT&amp;CK page <i class="bi bi-box-arrow-up-right"></i></a>
+</p>
+
+<div class="row g-3 mt-2">
+  <div class="col-lg-5">
+    <section class="tl-panel p-4 h-100" aria-labelledby="cluster-title">
+      <h2 class="h6 mb-2" id="cluster-title">Cluster of similar groups (model M3)</h2>
+      {% if group.cluster_id is not None %}
+      <p class="small tl-muted">Cluster {{ group.cluster_id }} gathers {{ similar|length|add:1 }} groups that use similar ATT&amp;CK techniques
+        (Jaccard distance, hierarchical clustering{% if model %}, {{ model }}{% endif %}).</p>
+      {% if signature %}
+      <h3 class="tl-label">Signature techniques</h3>
+      <p class="small tl-muted mb-2">Used by at least half of the members, the most distinctive first.</p>
+      <ul class="list-unstyled tl-signature mb-0">
+        {% for item in signature %}
+        <li><span class="tl-cwe__id">{{ item.technique_id }}</span> {{ item.name }}
+          {% if item.used_here %}<span class="tl-tag ms-1" title="{{ group.name }} uses this technique">used</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      {% elif technique_count < min_techniques %}
+      <p class="small tl-muted mb-0">Not clustered: {{ technique_count }} known technique{{ technique_count|pluralize }}, fewer than {{ min_techniques }}.
+        Too little is known about this group to compare it with the others.</p>
+      {% else %}
+      <p class="small tl-muted mb-0">Not clustered yet: this group was added after the active M3 version
+        {% if not model %}(there is none){% endif %}. An administrator runs <code>python manage.py cluster_m3 --activate</code>.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="col-lg-7">
+    <section class="tl-panel overflow-hidden h-100" aria-labelledby="similar-title">
+      <h2 class="h6 px-4 pt-4 mb-1" id="similar-title">Groups with similar techniques</h2>
+      <p class="small tl-muted px-4">The other groups of the cluster, the closest first. Similarity: shared techniques divided by the
+        techniques of either group. {{ group.name }} has {{ technique_count }} (a sub-technique counts as its parent technique).</p>
+      {% if similar %}
+      <div class="table-responsive tl-scroll tl-scroll--short">
+        <table class="table tl-table align-middle mb-0">
+          <thead><tr><th scope="col">Group</th><th scope="col" class="text-end">Similarity</th><th scope="col" class="text-end">Shared techniques</th><th scope="col" class="text-end">Its techniques</th></tr></thead>
+          <tbody>
+            {% for row in similar %}
+            <tr>
+              <td><a class="tl-cve__id" href="{% url 'groups:detail' row.group.group_id %}">{{ row.group.name }}</a>
+                <span class="tl-muted small ms-1">{{ row.group.group_id }}</span></td>
+              <td class="text-end">{% widthratio row.similarity 1 100 %} %</td>
+              <td class="text-end">{{ row.shared }}</td>
+              <td class="text-end tl-muted">{{ row.techniques }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="small tl-muted px-4 pb-4 mb-0">{% if group.cluster_id is not None %}This group is alone in its cluster: its techniques are far from those of the other groups.{% else %}No cluster, so no similar group.{% endif %}</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="col-lg-8">
+    <section class="tl-panel overflow-hidden" aria-labelledby="techniques-title">
+      <h2 class="h6 px-4 pt-4 mb-1" id="techniques-title">ATT&amp;CK techniques ({{ techniques|length }})</h2>
+      <p class="small tl-muted px-4">Techniques and sub-techniques the group is known to use (ATT&amp;CK <em>uses</em> relationships).</p>
+      {% if techniques %}
+      <div class="table-responsive tl-scroll">
+        <table class="table tl-table align-middle mb-0">
+          <thead><tr><th scope="col">Technique</th><th scope="col">Name</th><th scope="col" class="d-none d-md-table-cell">Tactics</th></tr></thead>
+          <tbody>
+            {% for technique in techniques %}
+            <tr>
+              <td class="text-nowrap"><span class="tl-cwe__id">{{ technique.technique_id }}</span></td>
+              <td>{{ technique.name }}</td>
+              <td class="small tl-muted d-none d-md-table-cell">{{ technique.tactics }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="small tl-muted px-4 pb-4 mb-0">No technique is linked to this group in ATT&amp;CK.</p>
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="col-lg-4">
+    <section class="tl-panel p-4" aria-labelledby="software-title">
+      <h2 class="h6 mb-3" id="software-title">Software ({{ software|length }})</h2>
+      {% if software %}
+      <ul class="list-unstyled tl-cwe-list mb-0">
+        {% for item in software %}
+        <li><span class="tl-cwe__id">{{ item.software_id }}</span> {{ item.name }} <span class="tl-tag ms-1">{{ item.get_kind_display }}</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="small tl-muted mb-0">No malware or tool is linked to this group in ATT&amp;CK.</p>
+      {% endif %}
+    </section>
+  </div>
+</div>
+{% endblock %}

@@ -118,7 +118,7 @@ IOC values are data only: never visited, resolved or shown as links (risk R9). R
 | `stix_id` | varchar(100), unique | `id` | `intrusion-set--…` |
 | `name` | varchar(200) | `name` | e.g. `APT28` |
 | `aliases` | JSON list | `aliases`, without the name | e.g. `["Fancy Bear", "Sofacy"]` |
-| `cluster_id` | integer, nullable | — | Cluster of groups with similar techniques, set by the clustering model M3; empty until M3 runs |
+| `cluster_id` | integer, nullable | — | Cluster of groups with similar techniques (cluster 1 is the largest), written by the active version of the clustering model M3 (`cluster_m3 --activate`, or its activation in the admin); empty for the groups with fewer than 5 techniques and until M3 runs |
 
 The links of a group come from the ATT&CK *uses* relationships and are rebuilt at each run: `cti_threatgroup_techniques` (`threatgroup_id`, `technique_id`: the binary group × technique matrix of M3) and `cti_threatgroup_software` (`threatgroup_id`, `software_id`). Revoked and deprecated objects are skipped. Rejected: invalid ATT&CK id, missing name, missing STIX id, duplicate object.
 
@@ -258,14 +258,14 @@ One plan per organization and week. Workflow: `DRAFT` → `SUBMITTED` → `APPRO
 
 | Column | Type | Description |
 |---|---|---|
-| `name` | varchar(50) | `m1-severity` (M2 and M3 later) |
+| `name` | varchar(50) | `m1-severity`, `m3-clustering` (M2 later) |
 | `task` | `SEVERITY` / `EXPLOITATION` / `CLUSTERING` | M1, M2, M3 |
 | `version` | varchar(20) | `1`, `2`… in training order; unique with `name` |
 | `algorithm` | varchar(200) | e.g. "TF-IDF + logistic regression: severity class and CVSS base metrics (official CVSS formula), combined" |
-| `metrics` | JSON | Test period, strict split: `macro_f1`, `accuracy`, `right_or_one_class_away`, `f1_by_class`, `confusion_matrix`, `by_scorer`, `by_confidence`, `reference_text_only`; `retrained_each_quarter` (same scores with a model retrained before each quarter, and the detail by quarter); settings (`features`, `C`, `metric_weight` and its validation scores), `label`, periods and sizes |
-| `artifact` | varchar(200) | File in `ml/models/` (git-ignored), e.g. `m1_severity_v1.joblib` |
+| `metrics` | JSON | M1, test period, strict split: `macro_f1`, `accuracy`, `right_or_one_class_away`, `f1_by_class`, `confusion_matrix`, `by_scorer`, `by_confidence`, `reference_text_only`; `retrained_each_quarter` (same scores with a model retrained before each quarter, and the detail by quarter); settings (`features`, `C`, `metric_weight` and its validation scores), `label`, periods and sizes. M3: `silhouette`, `random_silhouette` (same clustering on random matrices), `n_clusters`, `groups_clustered`, `groups_too_few_techniques`, `groups_without_techniques`, `clusters` (size and signature techniques of each cluster), `silhouette_by_k`, `settings` |
+| `artifact` | varchar(200) | File in `ml/models/` (git-ignored), e.g. `m1_severity_v1.joblib`; for M3, `m3_clustering_v1.joblib` keeps the cluster of each group |
 | `trained_at` | timestamptz | |
-| `is_active` | boolean | Version used for scoring; at most one active version per task. Set by `train_m1 --activate` or by the administrator in the Django admin (US15); each activation is logged in the admin history |
+| `is_active` | boolean | Version used for scoring (M1) or whose clusters are shown (M3); at most one active version per task. Set by `train_m1 --activate`, `cluster_m3 --activate` or by the administrator in the Django admin (US15); each activation is logged in the admin history |
 
 ### `ml_severityprediction` — severity predicted by M1 (FR-23, UC19)
 
