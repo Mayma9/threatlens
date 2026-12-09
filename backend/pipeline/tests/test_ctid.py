@@ -83,7 +83,21 @@ class CtidConnectorTests(TestCase):
         self.run_ctid([mapping("CVE-2024-0001", "T1190"), mapping("CVE-2024-0001", "T1190", "primary_impact"),
                        mapping("CVE-2024-0002", "T1059")])
         with connection.cursor() as cursor:
-            cursor.execute("SELECT technique_id FROM dw.dim_technique ORDER BY technique_id")
+            cursor.execute("SELECT technique_id FROM dw.dim_technique WHERE technique_key <> 0 ORDER BY technique_id")
             self.assertEqual([row[0] for row in cursor.fetchall()], ["T1059", "T1190"])
             cursor.execute("SELECT count(*) FROM dw.bridge_cve_technique")
             self.assertEqual(cursor.fetchone()[0], 2)
+
+    def test_a_cve_without_mapping_is_counted_under_the_unknown_technique(self):
+        self.run_ctid([mapping("CVE-2024-0001", "T1190")])
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT technique_id, name FROM dw.dim_technique WHERE technique_key = 0")
+            self.assertEqual(cursor.fetchall(), [("unknown", "No ATT&CK technique mapped")])
+            cursor.execute("""
+                SELECT v.cve_id, t.technique_id
+                FROM dw.bridge_cve_technique b
+                JOIN dw.dim_vulnerability v USING (vuln_key)
+                JOIN dw.dim_technique t USING (technique_key)
+                ORDER BY v.cve_id
+            """)
+            self.assertEqual(cursor.fetchall(), [("CVE-2024-0001", "T1190"), ("CVE-2024-0002", "unknown")])

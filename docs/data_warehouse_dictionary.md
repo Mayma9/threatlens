@@ -20,7 +20,7 @@ Constellation schema of section 11.2 of the specification (FR-19): three fact ta
 |---|---|---|
 | `dim_date`, `dim_source`, `dim_vulnerability`, `dim_product`, `dim_weakness`, `dim_severity`, `dim_alert_status`, `fact_vulnerability` | Loaded | Sources exist in `public` |
 | `fact_alert` | Loaded, empty while no product is watched | Alerts come from the watchlist |
-| `dim_technique`, `bridge_cve_technique` | Loaded | From `cti_technique` (attack) and `cti_vulnerabilitytechnique` (ctid): every ATT&CK technique, and the techniques of 419 KEV CVEs (23.4 % of the KEV catalog, partial coverage) |
+| `dim_technique`, `bridge_cve_technique` | Loaded | From `cti_technique` (attack) and `cti_vulnerabilitytechnique` (ctid): every ATT&CK technique, and the techniques of 419 KEV CVEs (23.4 % of the KEV catalog, partial coverage); the other CVEs are linked to technique 0 `unknown` |
 | `ml_model_metric` | Loaded | One row per numeric metric of each model version, from `ml_mlmodel.metrics` (#62) |
 | `dim_indicator`, `dim_malware`, `dim_threat_type`, `fact_ioc` | Loaded | From `cti_indicator` and `cti_malware` (ThreatFox) |
 
@@ -93,7 +93,7 @@ From `cti_indicator` (ThreatFox gives one `first_seen` per IOC, so one row per I
 | `dim_weakness` | `weakness_key` (0 = unknown) | `cwe_id`, `name` | The whole MITRE CWE catalog from `cti_weakness` (weaknesses and categories), plus `0` = the CVE record names no CWE |
 | `dim_severity` | `severity_key` | `label`, `score_min`, `score_max` | Static: 0 `NO_SCORE` (no CVSS score and no M1 prediction), 1 `NONE` (0.0), 2 `LOW` (0.1–3.9), 3 `MEDIUM` (4.0–6.9), 4 `HIGH` (7.0–8.9), 5 `CRITICAL` (9.0–10.0) |
 | `dim_alert_status` | `status_key` | `label`, `is_open` | Static: 1 `NEW` and 2 `IN_PROGRESS` (open), 3 `FIXED`, 4 `RISK_ACCEPTED`, 5 `FALSE_POSITIVE` (closed) |
-| `dim_technique` | `technique_key` | `technique_id`, `name`, `tactic` | One row per `cti_technique`: the techniques and sub-techniques of MITRE ATT&CK Enterprise (706 on 26 Nov 2026); `tactic` = comma-separated tactics, cut to 100 characters |
+| `dim_technique` | `technique_key` (0 = unknown) | `technique_id`, `name`, `tactic` | One row per `cti_technique`: the techniques and sub-techniques of MITRE ATT&CK Enterprise (706 on 26 Nov 2026); `tactic` = comma-separated tactics, cut to 100 characters. Plus `0` = no ATT&CK technique mapped to the CVE |
 | `dim_indicator` | `indicator_key` | `value`, `ioc_type` | One row per `cti_indicator` (`value` cut to 500 characters) |
 | `dim_malware` | `malware_key` | `family`, `category` | One row per `cti_malware`; `category` = target platform |
 | `dim_threat_type` | `threat_type_key` | `label`, `description` | Distinct `threat_type` of `cti_indicator`, with a description for `botnet_cc`, `payload_delivery`, `payload` |
@@ -104,9 +104,9 @@ From `cti_indicator` (ThreatFox gives one `first_seen` per IOC, so one row per I
 |---|---|---|
 | `vuln_key` | FK → `dim_vulnerability` | The CVE |
 | `technique_key` | FK → `dim_technique` | The technique |
-| `mapping_source` | varchar | Where the mapping comes from |
+| `mapping_source` | varchar | Where the mapping comes from (`ctid_kev`; empty for technique 0) |
 
-From `cti_vulnerabilitytechnique` (`mapping_source` = `ctid_kev`): one row per CVE × technique, a CVE mapped to the same technique with two mapping types counts once (1,171 rows, 419 CVEs on 26 Nov 2026). A CVE with no row has no mapped technique. Primary key: (`vuln_key`, `technique_key`).
+From `cti_vulnerabilitytechnique` (`mapping_source` = `ctid_kev`): one row per CVE × technique, a CVE mapped to the same technique with two mapping types counts once (1,171 rows, 419 CVEs on 26 Nov 2026). A CVE with no mapping gets one row with `technique_key` 0 (`unknown`): every CVE has at least one row, so the drill-down of the decision report counts it under "unknown" (#61). Coverage counts use `technique_key <> 0`. Primary key: (`vuln_key`, `technique_key`).
 
 ### `ml_model_metric` — one row per numeric metric of each model version (#62)
 
@@ -136,5 +136,6 @@ Primary key: (`model_key`, `metric`).
 | An open alert becomes one row of `fact_alert`; a watched product is flagged | tests in `WarehouseAlertTests` |
 | The primary CWE follows the rule and is the same as on the CVE record; `dim_weakness` is the whole catalog | tests in `WarehouseWeaknessTests` |
 | The pipeline runs the refresh as its last step; a failing refresh makes the run `PARTIAL` | tests in `WarehouseInPipelineTests` |
+| Each CVE × technique counts once; a CVE with no mapping is linked to technique 0 `unknown` | tests `test_the_warehouse_bridge_counts_each_cve_and_technique_once` and `test_a_cve_without_mapping_is_counted_under_the_unknown_technique` |
 
-All tests are in `backend/pipeline/tests/test_warehouse.py`.
+All tests are in `backend/pipeline/tests/test_warehouse.py`, except the two bridge tests, in `test_ctid.py`.

@@ -5,7 +5,8 @@
 -- Running it twice gives the same rows (idempotent).
 --
 -- dim_technique and bridge_cve_technique come from the attack and ctid connectors (#61): the techniques of
--- MITRE ATT&CK Enterprise and the CTID mappings of the KEV CVEs (partial coverage).
+-- MITRE ATT&CK Enterprise and the CTID mappings of the KEV CVEs (partial coverage). Technique 0 (unknown) holds
+-- the CVEs with no mapping, so that the drill-down of the decision report still counts them.
 
 TRUNCATE
     dw.fact_vulnerability, dw.fact_alert, dw.fact_ioc, dw.bridge_cve_technique,
@@ -114,6 +115,10 @@ LEFT JOIN (
 
 -- ============================================================ ATT&CK (attack and ctid connectors)
 
+-- Key 0: no ATT&CK technique is mapped to the CVE.
+INSERT INTO dw.dim_technique (technique_key, technique_id, name, tactic) VALUES
+    (0, 'unknown', 'No ATT&CK technique mapped', '');
+
 INSERT INTO dw.dim_technique (technique_key, technique_id, name, tactic)
 SELECT id, technique_id, name, left(tactics, 100)
 FROM public.cti_technique;
@@ -123,6 +128,12 @@ INSERT INTO dw.bridge_cve_technique (vuln_key, technique_key, mapping_source)
 SELECT vulnerability_id, technique_id, min(source)
 FROM public.cti_vulnerabilitytechnique
 GROUP BY vulnerability_id, technique_id;
+
+-- A CVE with no mapping gets one row with technique 0 (unknown): every CVE has at least one row.
+INSERT INTO dw.bridge_cve_technique (vuln_key, technique_key, mapping_source)
+SELECT v.id, 0, ''
+FROM public.cti_vulnerability v
+WHERE NOT EXISTS (SELECT 1 FROM public.cti_vulnerabilitytechnique m WHERE m.vulnerability_id = v.id);
 
 -- ============================================================ fact tables
 
