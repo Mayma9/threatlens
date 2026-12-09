@@ -12,6 +12,7 @@ from django.test import TestCase, override_settings
 from accounts.models import Organization
 from alerts.services import generate_alerts
 from cti.models import AffectedProduct, KEVEntry, Product, ScoreProvider, Vulnerability, VulnerabilityWeakness, Weakness
+from ml.tests.test_us10 import register_model
 from pipeline.models import RunStatus
 from pipeline.services import ensure_sources, run_pipeline
 from pipeline.warehouse import refresh_warehouse
@@ -73,7 +74,7 @@ class WarehouseRefreshTests(TestCase):
         before = {name: query(f"SELECT count(*) FROM dw.{name}")[0][0] for name in tables}
         second = refresh_warehouse()
         after = {name: query(f"SELECT count(*) FROM dw.{name}")[0][0] for name in tables}
-        self.assertEqual(len(tables), 15)
+        self.assertEqual(len(tables), 16)
         self.assertEqual(first, second)
         self.assertEqual(before, after)
 
@@ -216,3 +217,53 @@ class WarehouseInPipelineTests(TestCase):
             run = run_pipeline(sources=["kev"], local_file=str(self.catalog))
         self.assertEqual(run.status, RunStatus.PARTIAL)
         self.assertEqual(run.tasks.get().status, RunStatus.SUCCESS)  # the data load itself succeeded
+
+class WarehouseModelMetricTests(TestCase):
+    """#62, criterion 1: dw.ml_model_metric holds one row per numeric metric of each model version."""
+
+    def setUp(self):
+        folder = Path(tempfile.mkdtemp())
+        settings_override = override_settings(ML_MODELS_DIR=folder)
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+        self.v1 = register_model(folder, "1", activate=True)
+        self.v1.metrics = {
+            "macro_f1": 0.572,
+            "target_macro_f1": 0.7,
+            "meets_target": False,
+            "label": "CVSS 3.x severity of the CNA",
+            "retrained_each_quarter": {"macro_f1": 0.608, "quarters": [{"quarter": "2025Q3", "macro_f1": 0.61}]},
+            "by_scorer": {"not scored by the CNA": {"macro_f1": 0.48, "cves": 1200}},
+        }
+        self.v1.save(update_fields=["metrics"])
+        self.v2 = register_model(folder, "2", activate=False)
+        self.v2.metrics = {"macro_f1": 0.569}
+        self.v2.save(update_fields=["metrics"])
+        refresh_warehouse()
+
+    def metrics_of(self, model):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT metric, value FROM dw.ml_model_metric WHERE model_key = %s", [model.pk])
+            return dict(cursor.fetchall())
+
+    def test_each_numeric_metric_of_each_version_is_one_row(self):
+        self.assertEqual(self.metrics_of(self.v1), {
+            "macro_f1": 0.572,
+            "target_macro_f1": 0.7,
+            "meets_target": 0.0,  # a true/false metric becomes 1/0
+            "retrained_each_quarter.macro_f1": 0.608,
+            "retrained_each_quarter.quarters[0].macro_f1": 0.61,
+            "by_scorer.not scored by the CNA.macro_f1": 0.48,
+            "by_scorer.not scored by the CNA.cves": 1200.0,
+        })  # the texts (label, quarter name) are left out
+        self.assertEqual(self.metrics_of(self.v2), {"macro_f1": 0.569})
+
+    def test_the_rows_say_which_version_is_active(self):
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT DISTINCT version, task, is_active FROM dw.ml_model_metric ORDER BY version")
+            self.assertEqual(cursor.fetchall(), [("1", "SEVERITY", True), ("2", "SEVERITY", False)])
+
+    def test_running_the_refresh_twice_gives_the_same_rows(self):
+        before = self.metrics_of(self.v1)
+        refresh_warehouse()
+        self.assertEqual(self.metrics_of(self.v1), before)

@@ -21,6 +21,7 @@ Constellation schema of section 11.2 of the specification (FR-19): three fact ta
 | `dim_date`, `dim_source`, `dim_vulnerability`, `dim_product`, `dim_weakness`, `dim_severity`, `dim_alert_status`, `fact_vulnerability` | Loaded | Sources exist in `public` |
 | `fact_alert` | Loaded, empty while no product is watched | Alerts come from the watchlist |
 | `dim_technique`, `bridge_cve_technique` | Loaded | From `cti_technique` (attack) and `cti_vulnerabilitytechnique` (ctid): every ATT&CK technique, and the techniques of 419 KEV CVEs (23.4 % of the KEV catalog, partial coverage) |
+| `ml_model_metric` | Loaded | One row per numeric metric of each model version, from `ml_mlmodel.metrics` (#62) |
 | `dim_indicator`, `dim_malware`, `dim_threat_type`, `fact_ioc` | Loaded | From `cti_indicator` and `cti_malware` (ThreatFox) |
 
 ## Fact tables
@@ -106,6 +107,23 @@ From `cti_indicator` (ThreatFox gives one `first_seen` per IOC, so one row per I
 | `mapping_source` | varchar | Where the mapping comes from |
 
 From `cti_vulnerabilitytechnique` (`mapping_source` = `ctid_kev`): one row per CVE × technique, a CVE mapped to the same technique with two mapping types counts once (1,171 rows, 419 CVEs on 26 Nov 2026). A CVE with no row has no mapped technique. Primary key: (`vuln_key`, `technique_key`).
+
+### `ml_model_metric` — one row per numeric metric of each model version (#62)
+
+Copied from `ml_mlmodel.metrics` at each refresh, because Power BI only reads the `dw` schema (FR-21). The files `ml/models/*_metrics.json` are not used: they differ between machines.
+
+| Column | Type | Description |
+|---|---|---|
+| `model_key` | bigint | `ml_mlmodel.id` |
+| `model` | varchar | Model name, e.g. `m1-severity` |
+| `version` | varchar | Version, e.g. `1` |
+| `task` | varchar | Task of the model, e.g. `SEVERITY` for M1 |
+| `is_active` | boolean | The version used by the scoring of its task |
+| `trained_date` | date | Training date (UTC) |
+| `metric` | varchar | Path of the metric in the JSON: a nested key is joined with a dot (`retrained_each_quarter.macro_f1`), a list item gets its position (`by_confidence[0].macro_f1`) |
+| `value` | double precision | The number; a true/false metric is 1/0 (`meets_target`). Texts are left out |
+
+Primary key: (`model_key`, `metric`).
 
 ## Checks
 

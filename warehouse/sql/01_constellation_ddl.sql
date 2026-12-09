@@ -99,6 +99,21 @@ CREATE TABLE IF NOT EXISTS dw.bridge_cve_technique (
     mapping_source varchar(50) NOT NULL DEFAULT '',
     PRIMARY KEY (vuln_key, technique_key)
 );
+-- ============================================================ machine learning (#62)
+
+-- One row per numeric metric of each model version, copied from ml_mlmodel.metrics at each refresh:
+-- Power BI only reads the dw schema (FR-21).
+CREATE TABLE IF NOT EXISTS dw.ml_model_metric (
+    model_key    bigint           NOT NULL,
+    model        varchar(200)     NOT NULL,
+    version      varchar(50)      NOT NULL,
+    task         varchar(50)      NOT NULL,
+    is_active    boolean          NOT NULL,
+    trained_date date,
+    metric       varchar(500)     NOT NULL,
+    value        double precision NOT NULL,
+    PRIMARY KEY (model_key, metric)
+);
 
 -- ============================================================ fact tables
 
