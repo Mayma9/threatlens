@@ -188,8 +188,13 @@ M1 macro-F1 strict = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric
 M1 macro-F1 retrained = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "retrained_each_quarter.macro_f1" )
 M1 macro-F1 predicted CVEs = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "by_scorer.not scored by the CNA.macro_f1" )
 M1 target = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "target_macro_f1" )
-M1 target status = IF ( CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "meets_target" ) = 1, "Target reached", "Target not reached" )
-M1 version = CALCULATE ( MAX ( ml_model_metric[model] ) & " v" & MAX ( ml_model_metric[version] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE () )
+M1 target status =
+    VAR met = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "meets_target" )
+    RETURN IF ( ISBLANK ( met ), "No active version", IF ( met = 1, "Target reached", "Target not reached" ) )
+M1 version =
+    VAR activeModel = CALCULATE ( MAX ( ml_model_metric[model] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE () )
+    VAR activeVersion = CALCULATE ( MAX ( ml_model_metric[version] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE () )
+    RETURN IF ( ISBLANK ( activeModel ), "No active version", activeModel & " v" & activeVersion )
 ```
 
 `Families` uses `DISTINCTCOUNTNOBLANK`: `DISTINCTCOUNT` would count the empty family as one more family, unlike SQL `count(DISTINCT ...)`. `KEV CVEs` and `Median days to KEV` count each CVE once (one row per CVE × product). `MTTR (days)` counts FIXED alerts only (FR-22). Format: the `%` measures as percentage with 1 decimal; `Average confidence`, `Median days to KEV`, `MTTR (days)` and `Priority score` with 1 decimal; the four M1 macro-F1 and target measures with 3 decimals; the others as whole numbers.
@@ -209,7 +214,7 @@ M1 version = CALCULATE ( MAX ( ml_model_metric[model] ) & " v" & MAX ( ml_model_
 
 **Unknown CWE.** On the Drill-down page, `unknown` (weakness key 0) groups the CVEs whose record names no CWE, for example more than half of the Linux CVEs on the local warehouse in November 2026.
 
-**ML metrics.** `dw.ml_model_metric` holds one row per numeric metric of each model version, copied from `ml_mlmodel.metrics` at each warehouse refresh. Nested keys are joined with `.` (for example `retrained_each_quarter.macro_f1`, `by_scorer.not scored by the CNA.macro_f1`) and list items get `[n]`; booleans become 1 or 0 (`meets_target`); text metrics are left out. The measures read the active version only: after a new M1 version is activated, run `refresh_warehouse`, then **Refresh** in Power BI. M2 has no version in the warehouse yet (#21), so its text box gives the notebook results.
+**ML metrics.** `dw.ml_model_metric` holds one row per numeric metric of each model version, copied from `ml_mlmodel.metrics` at each warehouse refresh. Nested keys are joined with `.` (for example `retrained_each_quarter.macro_f1`, `by_scorer.not scored by the CNA.macro_f1`) and list items get `[n]`; booleans become 1 or 0 (`meets_target`); text metrics are left out. The measures read the active version only: after a new M1 version is activated, run `refresh_warehouse`, then **Refresh** in Power BI. With no active M1 version, `M1 target status` and `M1 version` show "No active version" and the four scores are blank. M2 has no version in the warehouse yet (#21), so its text box gives the notebook results.
 
 **Checks.** With no filter selected and no drill, each page must show the values of its SQL file: `check_threat_activity.sql`, `check_remediation.sql` (part 1: KEV delay, part 2: alerts), `check_drilldown.sql`, `check_ml.sql`. Run one with `docker compose exec -T db psql -U threatlens -d threatlens < powerbi/<file>.sql` (in Windows PowerShell: `Get-Content powerbi\<file>.sql -Raw | docker compose exec -T db psql -U threatlens -d threatlens`). If two families tie for the 10th place, Power BI shows both while SQL shows one.
 
