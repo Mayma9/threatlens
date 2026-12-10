@@ -39,6 +39,15 @@
       <p class="small tl-muted">No EPSS score: this CVE was not in the latest EPSS file.</p>
       {% endif %}
 
+      {% if exploitation %}
+      <h3 class="tl-label mt-3">Model M2 <span class="tl-tag">benchmark</span></h3>
+      <p class="tl-stat mb-0">{% if exploitation_percent < 0.01 %}&lt; 0.01{% else %}{{ exploitation_percent|floatformat:2 }}{% endif %} %</p>
+      <p class="small tl-muted mb-0">Probability of entering the KEV catalog within 180 days of publication, from the CNA record only.
+        Higher than {{ exploitation_rank|floatformat:1 }} % of the CVEs of its test period.
+        Scored by {{ exploitation.model }} on {{ exploitation.created_at|date:"d M Y" }}.
+        EPSS ranks exploited CVEs better and stays in the priority score.</p>
+      {% endif %}
+
       <h3 class="tl-label mt-3">CISA KEV catalog</h3>
       {% if kev %}
       <dl class="tl-facts mb-0">

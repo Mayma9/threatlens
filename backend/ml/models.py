@@ -74,3 +74,30 @@ class SeverityPrediction(Prediction):
 
     def __str__(self) -> str:
         return f"{self.vulnerability} {self.predicted_severity} ({self.model})"
+
+
+class ExploitationPrediction(Prediction):
+    """Probability given by M2 that a CVE enters the CISA KEV catalog within 180 days of its publication
+    (FR-24, US13). A benchmark shown next to EPSS: EPSS stays in the priority score (FR-10).
+
+    confidence: percentile of the probability among the CVEs of the test period (share of them that M2 scores
+    lower), because max(p, 1 - p) is about 1 for almost every CVE with about 0.4 % positives.
+    """
+
+    probability = models.FloatField()  # 0-1
+    epss_at_prediction = models.FloatField(null=True, blank=True)  # EPSS score of the CVE when it was scored
+    feature_cutoff = models.DateField()  # the features come from the CNA record published on this day
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["model", "vulnerability"], name="uniq_exploitation_prediction"),
+            models.CheckConstraint(
+                condition=models.Q(probability__gte=0) & models.Q(probability__lte=1), name="exploitation_probability_0_1"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(confidence__gte=0) & models.Q(confidence__lte=1), name="exploitation_confidence_0_1"
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.vulnerability} p={self.probability:.4f} ({self.model})"

@@ -41,7 +41,8 @@ class VulnerabilitySearchView(RoleRequiredMixin, View):
 
 
 class VulnerabilityDetailView(RoleRequiredMixin, View):
-    """Enriched CVE record (US04, FR-05): description, every CVSS score, effective severity, EPSS, KEV, CWE, M1 prediction."""
+    """Enriched CVE record (US04, FR-05): description, every CVSS score, effective severity, EPSS, KEV, CWE, M1 prediction,
+    M2 probability next to EPSS."""
 
     allowed_roles = [Role.ANALYST]
     template_name = "cti/detail.html"
@@ -64,6 +65,8 @@ class VulnerabilityDetailView(RoleRequiredMixin, View):
             return redirect(f"{reverse('cti:search')}?{urlencode({'cve': cve_id})}")
 
         metrics = vulnerability.ordered_metrics()
+        exploitation = (vulnerability.exploitationpredictions.filter(model__is_active=True)
+                        .select_related("model").first())
         context = {
             "vulnerability": vulnerability,
             "kev": getattr(vulnerability, "kev_entry", None),
@@ -71,6 +74,10 @@ class VulnerabilityDetailView(RoleRequiredMixin, View):
             "effective": metrics[0] if metrics else None,  # FR-06
             # Latest prediction of the active M1 version (FR-05), used when there is no CVSS score
             "prediction": vulnerability.severitypredictions.filter(model__is_active=True).select_related("model").first(),
+            # Probability of the active M2 version (FR-24), a benchmark shown next to EPSS
+            "exploitation": exploitation,
+            "exploitation_percent": None if exploitation is None else exploitation.probability * 100,
+            "exploitation_rank": None if exploitation is None else exploitation.confidence * 100,
             "weaknesses": vulnerability.ordered_weaknesses(),
             "affected": vulnerability.affected_products.all(),
             # EPSS values are probabilities (0-1), shown as percentages

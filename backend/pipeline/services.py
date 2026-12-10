@@ -12,7 +12,7 @@ from alerts.priority import refresh_priority_scores
 from alerts.services import cve_watermark, generate_alerts
 from cti.models import Vulnerability
 from cti.services import refresh_effective_severity
-from ml.scoring import score_severity
+from ml.scoring import score_exploitation, score_severity
 
 from .connectors import REGISTRY
 from .models import IngestionTask, PipelineRun, RunStatus, Source
@@ -110,22 +110,35 @@ def run_pipeline(
 
 
 def _score(stdout=None) -> bool:
-    """Scoring step (UC19, FR-23): the active M1 version predicts the severity of the CVEs without CVSS score.
+    """Scoring step (UC19): the active M1 version predicts the severity of the CVEs without CVSS score (FR-23),
+    then the active M2 version scores the exploitation probability of the CVEs published in the last 180 days
+    and not in KEV (FR-24, a benchmark: the priority score keeps EPSS).
 
-    No active version: nothing to do. A failure (e.g. model file missing) makes the run PARTIAL,
-    the previous predictions stay in place.
+    No active version: nothing to do for that model. A failure (e.g. model file missing) makes the run PARTIAL,
+    the previous predictions stay in place; one model failing does not stop the other.
     """
+    severity_ok = _score_with(
+        score_severity, "M1", "train_m1",
+        lambda result: f"{result.model} predicted the severity of {result.scored} CVEs without CVSS score", stdout)
+    exploitation_ok = _score_with(
+        score_exploitation, "M2", "train_m2",
+        lambda result: f"{result.model} scored the exploitation probability of {result.scored} CVEs "
+                       "published in the last 180 days and not in KEV", stdout)
+    return severity_ok and exploitation_ok
+
+
+def _score_with(score, model_name: str, train_command: str, done, stdout=None) -> bool:
     try:
-        result = score_severity()
+        result = score()
     except Exception as exc:  # noqa: BLE001 - logged, the loaded data stays valid
         if stdout:
             stdout.write(f"scoring: FAILED - {type(exc).__name__}: {exc}")
         return False
     if stdout:
         if result is None:
-            stdout.write("scoring: no active M1 version, skipped (python manage.py train_m1 --activate)")
+            stdout.write(f"scoring: no active {model_name} version, skipped (python manage.py {train_command} --activate)")
         else:
-            stdout.write(f"scoring: {result.model} predicted the severity of {result.scored} CVEs without CVSS score")
+            stdout.write(f"scoring: {done(result)}")
     return True
 
 

@@ -258,14 +258,14 @@ One plan per organization and week. Workflow: `DRAFT` → `SUBMITTED` → `APPRO
 
 | Column | Type | Description |
 |---|---|---|
-| `name` | varchar(50) | `m1-severity`, `m3-clustering` (M2 later) |
+| `name` | varchar(50) | `m1-severity`, `m2-exploitation`, `m3-clustering` |
 | `task` | `SEVERITY` / `EXPLOITATION` / `CLUSTERING` | M1, M2, M3 |
 | `version` | varchar(20) | `1`, `2`… in training order; unique with `name` |
 | `algorithm` | varchar(200) | e.g. "TF-IDF + logistic regression: severity class and CVSS base metrics (official CVSS formula), combined" |
-| `metrics` | JSON | M1, test period, strict split: `macro_f1`, `accuracy`, `right_or_one_class_away`, `f1_by_class`, `confusion_matrix`, `by_scorer`, `by_confidence`, `reference_text_only`; `retrained_each_quarter` (same scores with a model retrained before each quarter, and the detail by quarter); settings (`features`, `C`, `metric_weight` and its validation scores), `label`, periods and sizes. M3: `silhouette`, `random_silhouette` (same clustering on random matrices), `n_clusters`, `groups_clustered`, `groups_too_few_techniques`, `groups_without_techniques`, `clusters` (size and signature techniques of each cluster), `silhouette_by_k`, `settings` |
-| `artifact` | varchar(200) | File in `ml/models/` (git-ignored), e.g. `m1_severity_v1.joblib`; for M3, `m3_clustering_v1.joblib` keeps the cluster of each group |
+| `metrics` | JSON | M1, test period, strict split: `macro_f1`, `accuracy`, `right_or_one_class_away`, `f1_by_class`, `confusion_matrix`, `by_scorer`, `by_confidence`, `reference_text_only`; `retrained_each_quarter` (same scores with a model retrained before each quarter, and the detail by quarter); settings (`features`, `C`, `metric_weight` and its validation scores), `label`, periods and sizes. M2, test period: `pr_auc`, `roc_auc`, `precision_at_50`, `precision_at_100`, `precision_at_500`, `base_rate`; `compared_with_epss` (same CVEs: `m2`, `epss` of the Sunday after publication, `cna_cvss`, `random`, each with `pr_auc`, `roc_auc`, `precision_at_k`; `cves`, `cves_without_epss`, `epss_days_missing`); `epss_better`; `label`, `horizon_days`, `kev_snapshot`, `settings` and `validation_pr_auc_by_settings`, `exploitation_phrases_before_masking`, periods, sizes and positives. M3: `silhouette`, `random_silhouette` (same clustering on random matrices), `n_clusters`, `groups_clustered`, `groups_too_few_techniques`, `groups_without_techniques`, `clusters` (size and signature techniques of each cluster), `silhouette_by_k`, `settings` |
+| `artifact` | varchar(200) | File in `ml/models/` (git-ignored), e.g. `m1_severity_v1.joblib`, `m2_exploitation_v1.joblib`; for M3, `m3_clustering_v1.joblib` keeps the cluster of each group |
 | `trained_at` | timestamptz | |
-| `is_active` | boolean | Version used for scoring (M1) or whose clusters are shown (M3); at most one active version per task. Set by `train_m1 --activate`, `cluster_m3 --activate` or by the administrator in the Django admin (US15); each activation is logged in the admin history |
+| `is_active` | boolean | Version used for scoring (M1, M2) or whose clusters are shown (M3); at most one active version per task. Set by `train_m1 --activate`, `train_m2 --activate`, `cluster_m3 --activate` or by the administrator in the Django admin (US15); each activation is logged in the admin history |
 
 ### `ml_severityprediction` — severity predicted by M1 (FR-23, UC19)
 
@@ -280,6 +280,22 @@ One row per model version × CVE. The pipeline predicts the CVEs without any CVS
 | `confidence` | float, check 0–1 | Probability of the predicted class given by the model (in `ml_mlmodel.metrics`, `by_confidence` gives the scores of the most confident predictions) |
 
 The predictions stay when the CVE later gets a CVSS score (the score then wins, FR-06). The secondary target of FR-23 (CWE) is not predicted: risk R4 plan, see [decisions](decisions.md).
+
+### `ml_exploitationprediction` — exploitation probability given by M2 (FR-24, US13)
+
+One row per model version × CVE (class diagram 9.4). The pipeline scores, after M1, the CVEs published in the last 180 days that are not in the KEV catalog: not yet scored by the active version, or updated since. M2 is a benchmark shown next to EPSS: the priority score keeps EPSS (FR-10).
+
+| Column | Type | Description |
+|---|---|---|
+| `model_id` | FK → `ml_mlmodel` | Model version that scored the CVE |
+| `vulnerability_id` | FK → `cti_vulnerability` | Unique with `model_id` |
+| `created_at` | timestamptz | Date of the (latest) scoring |
+| `probability` | float, check 0–1 | Probability that the CVE enters the KEV catalog within 180 days of its publication |
+| `confidence` | float, check 0–1 | Percentile of the probability among the CVEs of the test period (share of them that M2 scores lower): 0.99 means "among the 1 % highest". Not `max(p, 1 − p)`, which is about 1 for almost every CVE |
+| `epss_at_prediction` | float 0–1, null | EPSS score of the CVE when it was scored; empty when it was not in the EPSS file |
+| `feature_cutoff` | date | Publication date of the CVE: M2 only reads what the CNA published with it (no NVD, CISA ADP, EPSS or KEV data) |
+
+The predictions stay when the CVE enters KEV or gets older than 180 days: they are no longer updated.
 
 ## Quality rules applied at load time
 
