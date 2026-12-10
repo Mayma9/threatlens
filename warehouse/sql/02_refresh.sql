@@ -156,11 +156,17 @@ SELECT
     (k.vulnerability_id IS NOT NULL),
     CASE WHEN k.vulnerability_id IS NOT NULL
          THEN k.date_added - (v.published_at AT TIME ZONE 'UTC')::date END,
-    NULL,                       -- exploit_probability: model M2
+    m2.probability,             -- exploit_probability: active M2 version, CVEs of the last 180 days not in KEV
     v.is_severity_predicted     -- severity_key is then the class predicted by M1 and cvss_score is empty
 FROM public.cti_vulnerability v
 LEFT JOIN public.cti_affectedproduct a ON a.vulnerability_id = v.id
 LEFT JOIN public.cti_keventry k ON k.vulnerability_id = v.id
+-- Exploitation probability of the active M2 version (FR-24): one prediction per CVE and model version
+LEFT JOIN (
+    SELECT p.vulnerability_id, p.probability
+    FROM public.ml_exploitationprediction p
+    JOIN public.ml_mlmodel m ON m.id = p.model_id AND m.is_active
+) m2 ON m2.vulnerability_id = v.id
 -- Primary CWE of each CVE, same rule as the CVE record (Vulnerability.ordered_weaknesses):
 -- NVD > CNA > CISA ADP, weaknesses before categories, then the first CWE cited in the record.
 LEFT JOIN (

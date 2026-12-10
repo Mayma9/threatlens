@@ -1,8 +1,8 @@
 """Model versions in the Django admin (US15, FR-26): the administrator reviews the metrics and activates a version.
 
-Versions are created by the training commands (train_m1, cluster_m3) and kept as history: they cannot be
+Versions are created by the training commands (train_m1, train_m2, cluster_m3) and kept as history: they cannot be
 added, edited or deleted here. Activating a version deactivates the other versions of the same task; the next
-scoring (pipeline run or score_m1) uses it. Activating an M3 version writes its clusters to the threat groups.
+scoring (pipeline run, score_m1 or score_m2) uses it. Activating an M3 version writes its clusters to the threat groups.
 """
 
 import json
@@ -22,6 +22,12 @@ KEY_METRICS = [
     ("accuracy", "Accuracy"),
     ("right_or_one_class_away", "Right or one class away"),
     ("pr_auc", "PR-AUC"),
+    ("precision_at_50", "Precision@50"),
+    ("compared_with_epss.m2.pr_auc", "M2 PR-AUC, same CVEs as EPSS"),
+    ("compared_with_epss.epss.pr_auc", "EPSS PR-AUC (Sunday after publication)"),
+    ("compared_with_epss.m2.precision_at_50", "M2 precision@50, same CVEs"),
+    ("compared_with_epss.epss.precision_at_50", "EPSS precision@50, same CVEs"),
+    ("compared_with_epss.cves", "CVEs compared with EPSS"),
     ("silhouette", "Silhouette score"),
     ("random_silhouette", "Silhouette on random matrices"),
     ("n_clusters", "Clusters"),
@@ -147,7 +153,8 @@ class MLModelAdmin(admin.ModelAdmin):
             written = apply_clusters(model)
             effect = f"The threat groups now show its clusters ({written} groups clustered)."
         else:
-            now = " To predict now: python manage.py score_m1." if model.task == MLTask.SEVERITY else ""
+            command = {MLTask.SEVERITY: "score_m1", MLTask.EXPLOITATION: "score_m2"}[model.task]
+            now = f" To predict now: python manage.py {command}."
             effect = f"The next pipeline run predicts with it.{now}"
         self.message_user(
             request,

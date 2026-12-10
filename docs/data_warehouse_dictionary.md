@@ -44,7 +44,7 @@ A CVE that names no affected product gets one row with `product_key = 0` (unknow
 | `epss_percentile` | float 0–1, null | Latest EPSS percentile |
 | `is_kev` | boolean | The CVE is in the CISA KEV catalog |
 | `days_to_kev` | integer, null | KEV date minus publication date. Large for the older CVEs that CISA added when the catalog started: use the median, not the average |
-| `exploit_probability` | float 0–1, null | Prediction of model M2 (Sprint 3); empty today |
+| `exploit_probability` | float 0–1, null | Probability given by the active M2 version (`ml_exploitationprediction`): CVEs published in the last 180 days and not in KEV when they were scored; empty for the others or without an active M2 version. A benchmark: EPSS stays in the priority score |
 | `is_severity_predicted` | boolean | `true` when the severity comes from model M1 (`cvss_score` is then empty) |
 
 **Primary CWE** (spec 11.2: `fact_vulnerability` keeps one CWE per CVE). Among the CWEs named by the record: NVD first, then the CNA, then CISA ADP; a weakness before a category; then the first CWE cited. The CVE record page of the console uses the same rule and marks this CWE *Primary*.
