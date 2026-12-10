@@ -29,7 +29,7 @@ To refresh the report with the latest data: run the pipeline (or `docker compose
 | `check_threat_activity.sql` | Expected values of the *Threat activity* page of the decision report, computed in SQL |
 | `check_remediation.sql` | Expected values of the *Remediation* page (KEV delay, alerts), computed in SQL |
 | `check_drilldown.sql` | Expected values of the *Drill-down* page (top vendors, CWEs of the first vendor, ATT&CK techniques of a CWE, coverage of the technique level), computed in SQL |
-| `check_ml.sql` | Expected values of the *ML models* page (metrics of the active M1 version), computed in SQL |
+| `check_ml.sql` | Expected values of the *ML models* page (metrics of the active M1 and M2 versions, chart M2 against EPSS), computed in SQL |
 
 ## Report `threatlens_exposure.pbix` (US09)
 
@@ -204,9 +204,42 @@ M1 version =
     VAR activeModel = CALCULATE ( MAX ( ml_model_metric[model] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE () )
     VAR activeVersion = CALCULATE ( MAX ( ml_model_metric[version] ), ml_model_metric[task] = "SEVERITY", ml_model_metric[is_active] = TRUE () )
     RETURN IF ( ISBLANK ( activeModel ), "No active version", activeModel & " v" & activeVersion )
+
+-- in ml_model_metric (active EXPLOITATION version, that is M2): test CVEs that have an EPSS score on the Sunday after publication
+M2 PR-AUC = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "EXPLOITATION", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "compared_with_epss.m2.pr_auc" )
+EPSS PR-AUC = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "EXPLOITATION", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "compared_with_epss.epss.pr_auc" )
+M2 precision@50 = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "EXPLOITATION", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "compared_with_epss.m2.precision_at_50" )
+EPSS precision@50 = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "EXPLOITATION", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "compared_with_epss.epss.precision_at_50" )
+-- text, so that the card shows the exact count (the card visual rounds a number to 56K and has no display unit setting)
+M2 CVEs compared = FORMAT ( CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "EXPLOITATION", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "compared_with_epss.cves" ), "#,0" )
+M2 verdict =
+    VAR better = CALCULATE ( MAX ( ml_model_metric[value] ), ml_model_metric[task] = "EXPLOITATION", ml_model_metric[is_active] = TRUE (), ml_model_metric[metric] = "epss_better" )
+    VAR activeModel = CALCULATE ( MAX ( ml_model_metric[model] ), ml_model_metric[task] = "EXPLOITATION", ml_model_metric[is_active] = TRUE () )
+    RETURN IF ( ISBLANK ( activeModel ), "No active version", IF ( ISBLANK ( better ), "No EPSS comparison", IF ( better = 1, "EPSS better", "M2 better" ) ) )
+M2 version =
+    VAR activeModel = CALCULATE ( MAX ( ml_model_metric[model] ), ml_model_metric[task] = "EXPLOITATION", ml_model_metric[is_active] = TRUE () )
+    VAR activeVersion = CALCULATE ( MAX ( ml_model_metric[version] ), ml_model_metric[task] = "EXPLOITATION", ml_model_metric[is_active] = TRUE () )
+    RETURN IF ( ISBLANK ( activeModel ), "No active version", activeModel & " v" & activeVersion )
+Metric value = MAX ( ml_model_metric[value] )
+
+-- calculated columns in ml_model_metric (chart M2 against EPSS): compared_with_epss.<model>.<metric>
+Compared model =
+    VAR parts = SUBSTITUTE ( ml_model_metric[metric], ".", "|" )
+    VAR code = IF ( LEFT ( ml_model_metric[metric], 19 ) = "compared_with_epss.", PATHITEM ( parts, 2 ) )
+    RETURN SWITCH ( code, "m2", "M2", "epss", "EPSS", "cna_cvss", "CNA CVSS score alone", "random", "Random", BLANK () )
+Compared metric =
+    VAR parts = SUBSTITUTE ( ml_model_metric[metric], ".", "|" )
+    VAR code = IF ( LEFT ( ml_model_metric[metric], 19 ) = "compared_with_epss.", PATHITEM ( parts, 3 ) )
+    RETURN SWITCH ( code, "pr_auc", "PR-AUC", "precision_at_50", "precision@50", "precision_at_100", "precision@100", "precision_at_500", "precision@500", BLANK () )
+Compared metric order =
+    VAR parts = SUBSTITUTE ( ml_model_metric[metric], ".", "|" )
+    VAR code = IF ( LEFT ( ml_model_metric[metric], 19 ) = "compared_with_epss.", PATHITEM ( parts, 3 ) )
+    RETURN SWITCH ( code, "pr_auc", 1, "precision_at_50", 2, "precision_at_100", 3, "precision_at_500", 4, BLANK () )
 ```
 
-`Families` uses `DISTINCTCOUNTNOBLANK`: `DISTINCTCOUNT` would count the empty family as one more family, unlike SQL `count(DISTINCT ...)`. `KEV CVEs` and `Median days to KEV` count each CVE once (one row per CVE × product). `MTTR (days)` counts FIXED alerts only (FR-22). Format: the `%` measures as percentage with 1 decimal; `Average confidence`, `Median days to KEV`, `MTTR (days)` and `Priority score` with 1 decimal; the four M1 macro-F1 and target measures with 3 decimals; the others as whole numbers.
+`Compared metric` is sorted by `Compared metric order` (*Column tools → Sort by column*): otherwise precision@100 comes before precision@50. The order column reads `metric`, not `Compared metric`: a sort column computed from the column it sorts is a circular dependency in Power BI.
+
+`Families` uses `DISTINCTCOUNTNOBLANK`: `DISTINCTCOUNT` would count the empty family as one more family, unlike SQL `count(DISTINCT ...)`. `KEV CVEs` and `Median days to KEV` count each CVE once (one row per CVE × product). `MTTR (days)` counts FIXED alerts only (FR-22). Format: the `%` measures as percentage with 1 decimal; `Average confidence`, `Median days to KEV`, `MTTR (days)` and `Priority score` with 1 decimal; the four M1 macro-F1 and target measures with 3 decimals; `M2 PR-AUC`, `EPSS PR-AUC` and `Metric value` with 4 decimals; `M2 precision@50` and `EPSS precision@50` with 2 decimals; the others as whole numbers.
 
 ### Pages
 
@@ -215,7 +248,7 @@ M1 version =
 | **Threat activity** | Cards: `IOCs`, `Families`, `Average confidence`, `% IOCs without family`. Clustered bar chart *Top 10 malware families (IOCs)*: Y = `dim_malware[family]`, X = `IOCs` (visual filters: Top N 10 on `family` by `IOCs`, `fact_ioc[malware_key]` is not blank). Clustered bar chart *IOCs by threat type*: Y = `dim_threat_type[label]`, X = `IOCs`. Clustered column chart *IOCs by first-seen day*: X = `dim_date[full_date]`, Y = `IOCs`, no date filter (each ThreatFox load returns the IOCs first seen in the last 7 days). A text box explains the source, "Unknown Loader", the IOCs without family and risk R9. |
 | **Remediation** | Page filter: `dim_date[year]` ≥ 2023 (acts on `fact_kev` only). Top, alerts: cards `Open alerts`, `Overdue alerts`, `Fixed alerts`, `MTTR (days)`; stacked bar chart *Open alerts by priority and status*: Y = `fact_alert[Priority band]`, X = `Open alerts`, legend = `dim_alert_status[label]`; table *Overdue alerts*: `dim_vulnerability[cve_id]`, `dim_product[vendor]`, `dim_product[product]`, `dim_alert_status[label]`, `Priority score` (visual filter `fact_alert[is_overdue]` = True, sorted by `Priority score`, totals off); a text box on the demo data. Bottom, KEV delay: cards `KEV CVEs`, `Median days to KEV`, `% KEV within 30 days`, `% KEV before publication`; clustered column chart *KEV CVEs by delay after publication*: X = `fact_kev[KEV delay]`, Y = `KEV CVEs`; line and clustered column chart *KEV CVEs and median delay by publication year*: X = `dim_date[year]` (categorical), columns = `KEV CVEs`, line = `Median days to KEV` (secondary axis); a text box (source, "before publication", recent years, all-time median on the exposure report). |
 | **Drill-down** | Clustered bar chart *CVEs by vendor, then CWE, then ATT&CK technique, then CVE*: Y = `dim_product[vendor]`, then `dim_weakness[cwe_id]`, then `dim_technique[Technique]`, then `dim_vulnerability[cve_id]`; X = `CVEs` (visual filters: `dim_product[product_key]` is not 0, Top N 10 on `vendor` by `CVEs`). Drill with the arrows of the visual. A text box explains how to drill, risk R10 and the coverage of the technique level. |
-| **ML models** | Cards: `M1 macro-F1 strict`, `M1 macro-F1 retrained`, `M1 macro-F1 predicted CVEs`, `M1 target`, `M1 target status`, `M1 version`. Clustered bar chart *M1 macro-F1 against the 0.70 target*: X = `M1 macro-F1 strict`, `M1 macro-F1 retrained`, `M1 macro-F1 predicted CVEs`, X axis from 0 to 1, data labels on; *Analytics → X-Axis constant line* named `Target 0.70` at 0.7, data label style *Name*. A text box on M1 (test period, strict split and quarterly retraining, CVEs without a CNA score, target not reached, source). A text box *M2 against EPSS*: M2 is not in the warehouse yet (#21), with the results of the M2 notebook (#65). |
+| **ML models** | Cards: `M1 macro-F1 strict`, `M1 macro-F1 retrained`, `M1 macro-F1 predicted CVEs`, `M1 target`, `M1 target status`, `M1 version`. Clustered bar chart *M1 macro-F1 against the 0.70 target*: X = `M1 macro-F1 strict`, `M1 macro-F1 retrained`, `M1 macro-F1 predicted CVEs`, X axis from 0 to 1, data labels on; *Analytics → X-Axis constant line* named `Target 0.70` at 0.7, data label style *Name*. A text box on M1 (test period, strict split and quarterly retraining, CVEs without a CNA score, target not reached, source). M2 (#21): cards `M2 PR-AUC`, `EPSS PR-AUC`, `M2 precision@50`, `EPSS precision@50`, `M2 CVEs compared`, `M2 verdict`, `M2 version`; clustered bar chart *M2 against EPSS, same test CVEs*: Y axis = `Compared metric`, legend = `Compared model`, X = `Metric value`, visual filters `task` = EXPLOITATION, `is_active` = True, `Compared metric` and `Compared model` not blank, data labels on; a text box on M2 (label, same CVEs, EPSS of the Sunday after publication, EPSS stays in the priority score, source). |
 
 **IOCs without family.** The ThreatFox connector stores no family when ThreatFox gives an empty value or `unknown` (`UNKNOWN_MALWARE` in `backend/pipeline/connectors/threatfox.py`), and counts these IOCs in the quality report of the run (`without_malware_family`). They are counted in `IOCs` and in their own card, and left out of the top 10. "Unknown Loader" is a ThreatFox catch-all label for loaders not attributed to a known family; it is kept as a family.
 
@@ -225,7 +258,7 @@ M1 version =
 
 **Unknown technique.** On the Drill-down page, `unknown` (technique key 0) groups the CVEs with no ATT&CK technique: the CTID mappings cover KEV CVEs only (274 of the 242,470 CVEs of the page on the local warehouse on 9 Dec 2026, 0.11 %). A CVE with several techniques is counted under each of them, so the technique bars of a CWE can add up to more than the CWE bar (linux → CWE-787: 525 CVEs, 529 in the technique bars).
 
-**ML metrics.** `dw.ml_model_metric` holds one row per numeric metric of each model version, copied from `ml_mlmodel.metrics` at each warehouse refresh. Nested keys are joined with `.` (for example `retrained_each_quarter.macro_f1`, `by_scorer.not scored by the CNA.macro_f1`) and list items get `[n]`; booleans become 1 or 0 (`meets_target`); text metrics are left out. The measures read the active version only: after a new M1 version is activated, run `refresh_warehouse`, then **Refresh** in Power BI. With no active M1 version, `M1 target status` and `M1 version` show "No active version" and the four scores are blank. M2 has no version in the warehouse yet (#21), so its text box gives the notebook results.
+**ML metrics.** `dw.ml_model_metric` holds one row per numeric metric of each model version, copied from `ml_mlmodel.metrics` at each warehouse refresh. Nested keys are joined with `.` (for example `retrained_each_quarter.macro_f1`, `by_scorer.not scored by the CNA.macro_f1`) and list items get `[n]`; booleans become 1 or 0 (`meets_target`); text metrics are left out. The measures read the active version only: after a new M1 version is activated, run `refresh_warehouse`, then **Refresh** in Power BI. With no active M1 version, `M1 target status` and `M1 version` show "No active version" and the four scores are blank; the same for M2 (`M2 verdict`, `M2 version`). The M2 metrics compare M2 with EPSS on the same test CVEs (`compared_with_epss.m2.*` and `compared_with_epss.epss.*`); after `train_m2 --activate`, run `refresh_warehouse`, then **Refresh** in Power BI.
 
 **Checks.** With no filter selected and no drill, each page must show the values of its SQL file: `check_threat_activity.sql`, `check_remediation.sql` (part 1: KEV delay, part 2: alerts), `check_drilldown.sql`, `check_ml.sql`. Run one with `docker compose exec -T db psql -U threatlens -d threatlens < powerbi/<file>.sql` (in Windows PowerShell: `Get-Content powerbi\<file>.sql -Raw | docker compose exec -T db psql -U threatlens -d threatlens`). If two families tie for the 10th place, Power BI shows both while SQL shows one.
 
@@ -260,6 +293,6 @@ SQL
 | Delay between publication and KEV addition | Median of `days_to_kev` over distinct KEV CVEs (the median, because CVEs added when the catalog started in 2021 are years old); on the decision report, for the CVEs published since 2023, with the share added within 30, 90 and 180 days | `Median days to KEV`, `Median days to KEV by date added`; `% KEV within 30 days` (report `threatlens_decision.pbix`) | `fact_vulnerability`, `dim_date` (KEV added); `fact_kev`, `dim_date` (published) |
 | Open alerts by priority and status, mean time to remediate, overdue alerts | Open alerts (NEW, IN_PROGRESS) by priority band and status; mean days from creation to FIXED; open alerts past their due date | `Open alerts`, `MTTR (days)`, `Overdue alerts` (report `threatlens_decision.pbix`) | `fact_alert`, `dim_alert_status` |
 | IOC volume by malware family | IOCs by first-seen day, malware family and threat type (ThreatFox); IOCs without family counted apart | `IOCs`, `Families`, `% IOCs without family` (report `threatlens_decision.pbix`) | `fact_ioc`, `dim_malware`, `dim_threat_type`, `dim_date` (first seen) |
-| Performance of M1 and M2 | M1: macro-F1 of the active version (strict split, retrained each quarter, CVEs without a CNA score) against the indicative 0.70 target (FR-23). M2: not in the warehouse yet (#21) | `M1 macro-F1 strict`, `M1 macro-F1 retrained`, `M1 macro-F1 predicted CVEs`, `M1 target status` (report `threatlens_decision.pbix`) | `ml_model_metric` |
+| Performance of M1 and M2 | M1: macro-F1 of the active version (strict split, retrained each quarter, CVEs without a CNA score) against the indicative 0.70 target (FR-23). M2: PR-AUC and precision@k of the active version next to EPSS of the Sunday after publication, on the same test CVEs (FR-24) | `M1 macro-F1 strict`, `M1 macro-F1 retrained`, `M1 macro-F1 predicted CVEs`, `M1 target status`, `M2 PR-AUC`, `EPSS PR-AUC`, `M2 precision@50`, `EPSS precision@50`, `M2 verdict` (report `threatlens_decision.pbix`) | `ml_model_metric` |
 
 `Watchlist CVEs` counts only the CVEs that have an alert. For CVEs loaded before a product was added to the watchlist, run `generate_alerts --since` first (see the main README).
