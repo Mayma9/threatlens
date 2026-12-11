@@ -14,6 +14,7 @@ class MLTask(models.TextChoices):
     SEVERITY = "SEVERITY", "Severity (M1)"
     EXPLOITATION = "EXPLOITATION", "Exploitation (M2)"
     CLUSTERING = "CLUSTERING", "Clustering (M3)"
+    CAMPAIGN = "CAMPAIGN", "Campaign alerts (M4)"
 
 
 class MLModel(models.Model):
@@ -101,3 +102,38 @@ class ExploitationPrediction(Prediction):
 
     def __str__(self) -> str:
         return f"{self.vulnerability} p={self.probability:.4f} ({self.model})"
+
+
+class CampaignAlert(models.Model):
+    """Campaign alert found by M4 (#26): consecutive days on which a malware family got many more new IOCs than
+    usual on ThreatFox (spike days, see ml/m4.py). Counts only: no IOC value is stored or shown (risk R9).
+
+    Written again at each pipeline run with the active M4 version (ml/campaigns.py): an episode can grow by a day
+    and the counts of the last days can still change.
+    """
+
+    model = models.ForeignKey(MLModel, on_delete=models.CASCADE, related_name="campaign_alerts")
+    family = models.CharField(max_length=200)  # malware name; its variants on several platforms are one family
+    malpedia_ids = models.JSONField(default=list)  # Malpedia ids of the family, e.g. ["elf.mirai", "win.mirai"]
+    platforms = models.JSONField(default=list)  # platforms of these ids, e.g. ["Linux", "Windows"]
+    start_day = models.DateField()
+    end_day = models.DateField()
+    days = models.PositiveSmallIntegerField()  # spike days in the episode
+    iocs = models.PositiveIntegerField()  # new IOCs of the family on its spike days
+    peak_day = models.DateField()  # spike day with the highest score
+    peak_iocs = models.PositiveIntegerField()
+    peak_baseline = models.FloatField()  # median of the previous days, new IOCs a day
+    peak_score = models.FloatField()
+    threat_types = models.JSONField(default=dict)  # new IOCs on the spike days by threat type (jsonb: keys unordered)
+    ioc_types = models.JSONField(default=dict)  # same, by IOC type
+    detected_at = models.DateTimeField()
+
+    class Meta:
+        ordering = ["-iocs", "-peak_score"]
+        constraints = [
+            models.UniqueConstraint(fields=["model", "family", "start_day"], name="uniq_campaign_alert"),
+        ]
+        indexes = [models.Index(fields=["end_day"], name="ml_campaign_alert_end_day")]
+
+    def __str__(self) -> str:
+        return f"{self.family} {self.start_day} to {self.end_day} ({self.iocs} IOCs)"
