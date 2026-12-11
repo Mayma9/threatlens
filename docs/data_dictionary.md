@@ -258,14 +258,14 @@ One plan per organization and week. Workflow: `DRAFT` → `SUBMITTED` → `APPRO
 
 | Column | Type | Description |
 |---|---|---|
-| `name` | varchar(50) | `m1-severity`, `m2-exploitation`, `m3-clustering` |
-| `task` | `SEVERITY` / `EXPLOITATION` / `CLUSTERING` | M1, M2, M3 |
+| `name` | varchar(50) | `m1-severity`, `m2-exploitation`, `m3-clustering`, `m4-campaigns` |
+| `task` | `SEVERITY` / `EXPLOITATION` / `CLUSTERING` / `CAMPAIGN` | M1, M2, M3, M4 |
 | `version` | varchar(20) | `1`, `2`… in training order; unique with `name` |
 | `algorithm` | varchar(200) | e.g. "TF-IDF + logistic regression: severity class and CVSS base metrics (official CVSS formula), combined" |
-| `metrics` | JSON | M1, test period, strict split: `macro_f1`, `accuracy`, `right_or_one_class_away`, `f1_by_class`, `confusion_matrix`, `by_scorer`, `by_confidence`, `reference_text_only`; `retrained_each_quarter` (same scores with a model retrained before each quarter, and the detail by quarter); settings (`features`, `C`, `metric_weight` and its validation scores), `label`, periods and sizes. M2, test period: `pr_auc`, `roc_auc`, `precision_at_50`, `precision_at_100`, `precision_at_500`, `base_rate`; `compared_with_epss` (same CVEs: `m2`, `epss` of the Sunday after publication, `cna_cvss`, `random`, each with `pr_auc`, `roc_auc`, `precision_at_k`; `cves`, `cves_without_epss`, `epss_days_missing`); `epss_better`; `label`, `horizon_days`, `kev_snapshot`, `settings` and `validation_pr_auc_by_settings`, `exploitation_phrases_before_masking`, periods, sizes and positives. M3: `silhouette`, `random_silhouette` (same clustering on random matrices), `n_clusters`, `groups_clustered`, `groups_too_few_techniques`, `groups_without_techniques`, `clusters` (size and signature techniques of each cluster), `silhouette_by_k`, `settings` |
-| `artifact` | varchar(200) | File in `ml/models/` (git-ignored), e.g. `m1_severity_v1.joblib`, `m2_exploitation_v1.joblib`; for M3, `m3_clustering_v1.joblib` keeps the cluster of each group |
+| `metrics` | JSON | M1, test period, strict split: `macro_f1`, `accuracy`, `right_or_one_class_away`, `f1_by_class`, `confusion_matrix`, `by_scorer`, `by_confidence`, `reference_text_only`; `retrained_each_quarter` (same scores with a model retrained before each quarter, and the detail by quarter); settings (`features`, `C`, `metric_weight` and its validation scores), `label`, periods and sizes. M2, test period: `pr_auc`, `roc_auc`, `precision_at_50`, `precision_at_100`, `precision_at_500`, `base_rate`; `compared_with_epss` (same CVEs: `m2`, `epss` of the Sunday after publication, `cna_cvss`, `random`, each with `pr_auc`, `roc_auc`, `precision_at_k`; `cves`, `cves_without_epss`, `epss_days_missing`); `epss_better`; `label`, `horizon_days`, `kev_snapshot`, `settings` and `validation_pr_auc_by_settings`, `exploitation_phrases_before_masking`, periods, sizes and positives. M3: `silhouette`, `random_silhouette` (same clustering on random matrices), `n_clusters`, `groups_clustered`, `groups_too_few_techniques`, `groups_without_techniques`, `clusters` (size and signature techniques of each cluster), `silhouette_by_k`, `settings`. M4: `settings` (`min_score`, `min_iocs`, `min_ratio`, `window`, `min_history`), `history` (first and last full day, `full_days`, `scored_days`, `families`), `spikes`, `families_with_spikes`, `episodes`, `episodes_per_week`, `sensitivity` (spikes and episodes for scores 3, 4, 5, 8 × at least 10, 20, 50 new IOCs) |
+| `artifact` | varchar(200) | File in `ml/models/` (git-ignored), e.g. `m1_severity_v1.joblib`, `m2_exploitation_v1.joblib`; for M3, `m3_clustering_v1.joblib` keeps the cluster of each group; empty for M4 (a version is a set of thresholds) |
 | `trained_at` | timestamptz | |
-| `is_active` | boolean | Version used for scoring (M1, M2) or whose clusters are shown (M3); at most one active version per task. Set by `train_m1 --activate`, `train_m2 --activate`, `cluster_m3 --activate` or by the administrator in the Django admin (US15); each activation is logged in the admin history |
+| `is_active` | boolean | Version used for scoring (M1, M2) or whose clusters are shown (M3); at most one active version per task. Set by `train_m1 --activate`, `train_m2 --activate`, `cluster_m3 --activate`, `detect_m4 --activate` or by the administrator in the Django admin (US15); each activation is logged in the admin history |
 
 ### `ml_severityprediction` — severity predicted by M1 (FR-23, UC19)
 
@@ -296,6 +296,25 @@ One row per model version × CVE (class diagram 9.4). The pipeline scores, after
 | `feature_cutoff` | date | Publication date of the CVE: M2 only reads what the CNA published with it (no NVD, CISA ADP, EPSS or KEV data) |
 
 The predictions stay when the CVE enters KEV or gets older than 180 days: they are no longer updated.
+
+### `ml_campaignalert` — campaign alert found by M4 (#26)
+
+One row per episode: consecutive days on which a malware family got many more new IOCs than usual on ThreatFox (spike days, see the README). Written again at each pipeline run with the active M4 version, on the whole ThreatFox history; only the alerts of the active version are kept. Counts only: no IOC value is stored (risk R9).
+
+| Column | Type | Description |
+|---|---|---|
+| `model_id` | FK → `ml_mlmodel` | M4 version (thresholds) that found the alert |
+| `family` | varchar(200) | Malware name (`cti_malware.name`); unique with `model_id` and `start_day` |
+| `malpedia_ids` | JSON list | Malpedia ids of the family, e.g. `["elf.mirai", "win.mirai"]` |
+| `platforms` | JSON list | Platforms of these ids, e.g. `["Linux", "Windows"]` |
+| `start_day`, `end_day` | date | First and last spike day (first-seen day of the IOCs, UTC) |
+| `days` | smallint | Spike days in the episode |
+| `iocs` | integer | New IOCs of the family on its spike days; the page lists the most first |
+| `peak_day`, `peak_iocs` | date, integer | Spike day with the highest score and its new IOCs |
+| `peak_baseline` | float | Median of the new IOCs of the 14 previous days at the peak |
+| `peak_score` | float | (IOCs − baseline) / (1.4826 × MAD + 1) at the peak; equals the IOC count for a family at 0 |
+| `threat_types`, `ioc_types` | JSON | New IOCs on the spike days by threat type (`payload_delivery`…) and by IOC type (`url`…) |
+| `detected_at` | timestamptz | Date of the detection (pipeline run or command) |
 
 ## Quality rules applied at load time
 

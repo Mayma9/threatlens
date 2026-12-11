@@ -6,6 +6,8 @@ ml/notebooks/m4_ioc_spikes_prototype.ipynb.
 
 Data: the IOCs published by abuse.ch ThreatFox (cti_indicator), counted by first-seen day (UTC), malware family,
 threat type and IOC type. Only counts are read: no IOC value is loaded or shown (risk R9).
+  - A family is a malware name: its Malpedia ids on several platforms (elf.mirai, win.mirai) are one series, as in
+    the prototype, because a campaign of a family often spreads on several platforms.
   - IOCs without a family cannot raise an alert: there is no family to name.
   - ThreatFox returns the IOCs first seen in the last 7 days, so the history starts one week before the first
     pipeline run and grows with each run. The first day of the history (start of the first 7-day window) and the
@@ -38,9 +40,9 @@ SENSITIVITY_SCORES = (3, 4, 5, 8)
 SENSITIVITY_IOCS = (10, 20, 50)
 
 COUNTS_SQL = """
-SELECT (i.first_seen AT TIME ZONE 'UTC')::date AS day, i.malware_id, i.threat_type, i.ioc_type, count(*) AS iocs
+SELECT (i.first_seen AT TIME ZONE 'UTC')::date AS day, m.name AS family, i.threat_type, i.ioc_type, count(*) AS iocs
 FROM cti_indicator i
-WHERE i.malware_id IS NOT NULL
+JOIN cti_malware m ON m.id = i.malware_id
 GROUP BY 1, 2, 3, 4
 """
 # All IOCs, with or without a family: the partial first and last days are the same for every family
@@ -48,9 +50,9 @@ HISTORY_SQL = """
 SELECT min((first_seen AT TIME ZONE 'UTC')::date), max((first_seen AT TIME ZONE 'UTC')::date) FROM cti_indicator
 """
 
-EPISODE_COLUMNS = ["malware_id", "start", "end", "days", "iocs", "peak_day", "peak_iocs", "peak_baseline",
+EPISODE_COLUMNS = ["family", "start", "end", "days", "iocs", "peak_day", "peak_iocs", "peak_baseline",
                    "peak_score", "threat_types", "ioc_types"]
-SPIKE_COLUMNS = ["day", "malware_id", "iocs", "baseline", "score"]
+SPIKE_COLUMNS = ["day", "family", "iocs", "baseline", "score"]
 
 
 @dataclass(frozen=True)
@@ -73,7 +75,7 @@ class Settings:
 
 @dataclass
 class Detection:
-    daily: pd.DataFrame  # full day x malware_id, new IOCs
+    daily: pd.DataFrame  # full day x family, new IOCs
     spikes: pd.DataFrame  # SPIKE_COLUMNS
     episodes: pd.DataFrame  # EPISODE_COLUMNS, the most IOCs first
     metrics: dict
@@ -93,7 +95,7 @@ def load_counts(connection) -> tuple[pd.DataFrame, date | None, date | None]:
     counts = query(connection, COUNTS_SQL)
     first, last = query(connection, HISTORY_SQL).iloc[0]
     if counts.empty:
-        counts = pd.DataFrame(columns=["day", "malware_id", "threat_type", "ioc_type", "iocs"])
+        counts = pd.DataFrame(columns=["day", "family", "threat_type", "ioc_type", "iocs"])
     counts["day"] = pd.to_datetime(counts["day"])
     counts["iocs"] = counts["iocs"].astype(int)
     return counts, first, last
@@ -107,7 +109,7 @@ def daily_series(counts: pd.DataFrame, first: date | None, last: date | None) ->
     kept = counts[counts["day"].isin(days)]
     if kept.empty:
         return pd.DataFrame(index=days, dtype=int)
-    daily = kept.pivot_table(index="day", columns="malware_id", values="iocs", aggfunc="sum", fill_value=0)
+    daily = kept.pivot_table(index="day", columns="family", values="iocs", aggfunc="sum", fill_value=0)
     return daily.reindex(days, fill_value=0).astype(int)
 
 
@@ -133,18 +135,18 @@ def find_spikes(daily: pd.DataFrame, baseline: pd.DataFrame, score: pd.DataFrame
         return pd.DataFrame(columns=SPIKE_COLUMNS)
     found = (score >= settings.min_score) & (daily >= settings.min_iocs) & (daily >= settings.min_ratio * baseline)
     found = found.stack()
-    found = found[found].index.to_frame(index=False, name=["day", "malware_id"])
+    found = found[found].index.to_frame(index=False, name=["day", "family"])
     if found.empty:
         return pd.DataFrame(columns=SPIKE_COLUMNS)
-    found["iocs"] = [int(daily.at[d, m]) for d, m in zip(found["day"], found["malware_id"])]
-    found["baseline"] = [float(baseline.at[d, m]) for d, m in zip(found["day"], found["malware_id"])]
-    found["score"] = [round(float(score.at[d, m]), 1) for d, m in zip(found["day"], found["malware_id"])]
-    return found.sort_values(["malware_id", "day"]).reset_index(drop=True)
+    found["iocs"] = [int(daily.at[d, m]) for d, m in zip(found["day"], found["family"])]
+    found["baseline"] = [float(baseline.at[d, m]) for d, m in zip(found["day"], found["family"])]
+    found["score"] = [round(float(score.at[d, m]), 1) for d, m in zip(found["day"], found["family"])]
+    return found.sort_values(["family", "day"]).reset_index(drop=True)
 
 
-def breakdown(counts: pd.DataFrame, malware_id, days, column: str) -> dict:
+def breakdown(counts: pd.DataFrame, family: str, days, column: str) -> dict:
     """New IOCs of a family on some days by threat type or IOC type, the largest first."""
-    part = counts[(counts["malware_id"] == malware_id) & counts["day"].isin(days)]
+    part = counts[(counts["family"] == family) & counts["day"].isin(days)]
     totals = part.groupby(column)["iocs"].sum().sort_values(ascending=False)
     return {str(key): int(value) for key, value in totals.items()}
 
@@ -152,7 +154,7 @@ def breakdown(counts: pd.DataFrame, malware_id, days, column: str) -> dict:
 def episode_numbers(spikes: pd.DataFrame) -> pd.Series:
     """Number of the episode of each spike (spikes sorted by family and day): a new family or a gap of a day or
     more starts a new episode."""
-    new_family = spikes["malware_id"] != spikes["malware_id"].shift()
+    new_family = spikes["family"] != spikes["family"].shift()
     return (new_family | (spikes["day"].diff() != pd.Timedelta(days=1))).cumsum()
 
 
@@ -160,13 +162,13 @@ def find_episodes(spikes: pd.DataFrame, counts: pd.DataFrame) -> pd.DataFrame:
     """Consecutive spike days of the same family, one row per episode, the most IOCs first."""
     if spikes.empty:
         return pd.DataFrame(columns=EPISODE_COLUMNS)
-    spikes = spikes.sort_values(["malware_id", "day"])
+    spikes = spikes.sort_values(["family", "day"])
     rows = []
     for _, part in spikes.groupby(episode_numbers(spikes)):
         peak = part.loc[part["score"].idxmax()]
-        malware_id = part["malware_id"].iloc[0]
+        family = part["family"].iloc[0]
         rows.append({
-            "malware_id": malware_id,
+            "family": family,
             "start": part["day"].min().date(),
             "end": part["day"].max().date(),
             "days": len(part),
@@ -175,15 +177,15 @@ def find_episodes(spikes: pd.DataFrame, counts: pd.DataFrame) -> pd.DataFrame:
             "peak_iocs": int(peak["iocs"]),
             "peak_baseline": float(peak["baseline"]),
             "peak_score": float(peak["score"]),
-            "threat_types": breakdown(counts, malware_id, part["day"], "threat_type"),
-            "ioc_types": breakdown(counts, malware_id, part["day"], "ioc_type"),
+            "threat_types": breakdown(counts, family, part["day"], "threat_type"),
+            "ioc_types": breakdown(counts, family, part["day"], "ioc_type"),
         })
     episodes = pd.DataFrame(rows, columns=EPISODE_COLUMNS)
     return episodes.sort_values(["iocs", "peak_score"], ascending=False).reset_index(drop=True)
 
 
 def count_episodes(spikes: pd.DataFrame) -> int:
-    return 0 if spikes.empty else int(episode_numbers(spikes.sort_values(["malware_id", "day"])).max())
+    return 0 if spikes.empty else int(episode_numbers(spikes.sort_values(["family", "day"])).max())
 
 
 def detect(counts: pd.DataFrame, first: date | None, last: date | None, settings: Settings = Settings()) -> Detection:
@@ -212,7 +214,7 @@ def detect(counts: pd.DataFrame, first: date | None, last: date | None, settings
             "families": int(daily.shape[1]),
         },
         "spikes": len(spikes),
-        "families_with_spikes": int(spikes["malware_id"].nunique()) if not spikes.empty else 0,
+        "families_with_spikes": int(spikes["family"].nunique()) if not spikes.empty else 0,
         "episodes": len(episodes),
         "episodes_per_week": round(len(episodes) / weeks, 1) if weeks else 0.0,
         "sensitivity": sensitivity,

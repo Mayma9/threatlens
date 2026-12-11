@@ -1,8 +1,9 @@
 """Model versions in the Django admin (US15, FR-26): the administrator reviews the metrics and activates a version.
 
-Versions are created by the training commands (train_m1, train_m2, cluster_m3) and kept as history: they cannot be
-added, edited or deleted here. Activating a version deactivates the other versions of the same task; the next
-scoring (pipeline run, score_m1 or score_m2) uses it. Activating an M3 version writes its clusters to the threat groups.
+Versions are created by the training commands (train_m1, train_m2, cluster_m3, detect_m4) and kept as history: they
+cannot be added, edited or deleted here. Activating a version deactivates the other versions of the same task; the
+next scoring (pipeline run, score_m1 or score_m2) uses it. Activating an M3 version writes its clusters to the threat
+groups; activating an M4 version writes its campaign alerts (M4 has no model file: a version is a set of thresholds).
 """
 
 import json
@@ -10,6 +11,7 @@ import json
 from django.contrib import admin, messages
 from django.utils.html import format_html, format_html_join
 
+from .campaigns import detect_campaigns
 from .clustering import apply_clusters
 from .models import MLModel, MLTask
 from .scoring import artifact_path
@@ -32,6 +34,15 @@ KEY_METRICS = [
     ("random_silhouette", "Silhouette on random matrices"),
     ("n_clusters", "Clusters"),
     ("groups_clustered", "Groups clustered"),
+    ("episodes", "Campaign alerts (M4)"),
+    ("episodes_per_week", "Campaign alerts a week"),
+    ("spikes", "Spike days"),
+    ("families_with_spikes", "Families with a spike"),
+    ("settings.min_score", "Minimum score of a spike"),
+    ("settings.min_iocs", "Minimum new IOCs of a spike"),
+    ("settings.min_ratio", "Minimum ratio to the baseline"),
+    ("history.full_days", "Full days of ThreatFox history"),
+    ("history.last_full_day", "Last day scored"),
     ("periods.test", "Test period"),
     ("sizes.test", "Test CVEs"),
     ("features", "Features"),
@@ -50,6 +61,11 @@ def metric(metrics: dict, path: str):
             return None
         value = value[part]
     return value
+
+
+def has_file(model: MLModel) -> bool:
+    """M1, M2 and M3 versions are model files in ML_MODELS_DIR; an M4 version is a set of thresholds."""
+    return model.task != MLTask.CAMPAIGN
 
 
 def shown(value) -> str:
@@ -104,10 +120,14 @@ class MLModelAdmin(admin.ModelAdmin):
             return f"PR-AUC {obj.metrics['pr_auc']:.3f}"
         if obj.metrics.get("silhouette") is not None:
             return f"silhouette {obj.metrics['silhouette']:.3f}"
+        if obj.metrics.get("episodes_per_week") is not None:
+            return f"{obj.metrics['episodes_per_week']} campaign alerts a week"
         return "-"
 
     @admin.display(description="Model file on this machine", boolean=True)
     def file_on_this_machine(self, obj):
+        if not has_file(obj):
+            return None  # M4: a set of thresholds, no file
         return artifact_path(obj).exists()
 
     @admin.display(description="Main metrics")
@@ -138,7 +158,7 @@ class MLModelAdmin(admin.ModelAdmin):
         if model.is_active:
             self.message_user(request, f"Version {model} is already active.", messages.INFO)
             return
-        if not artifact_path(model).exists():
+        if has_file(model) and not artifact_path(model).exists():
             self.message_user(
                 request,
                 f"Version {model} was not activated: its file {model.artifact} is missing on this machine "
@@ -152,6 +172,9 @@ class MLModelAdmin(admin.ModelAdmin):
         if model.task == MLTask.CLUSTERING:
             written = apply_clusters(model)
             effect = f"The threat groups now show its clusters ({written} groups clustered)."
+        elif model.task == MLTask.CAMPAIGN:
+            result = detect_campaigns(model)
+            effect = f"Its campaign alerts are written ({result.alerts} alerts); each pipeline run updates them."
         else:
             command = {MLTask.SEVERITY: "score_m1", MLTask.EXPLOITATION: "score_m2"}[model.task]
             now = f" To predict now: python manage.py {command}."

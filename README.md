@@ -60,14 +60,14 @@ backend/               Django project
     static/accounts/   ThreatLens theme: lens.css (shared), threatlens.css (console), admin.css;
                        js/alerts.js shows messages and errors with SweetAlert2
   cti/                 vulnerabilities, CVSS, KEV, CWE, ATT&CK, threat groups, IOCs; pages
-                       Vulnerabilities and Threat groups
+                       Vulnerabilities, Threat groups and Campaign alerts
   watchlist/           products, aliases, watchlist items
   alerts/              alerts, status history, remediation plans
   pipeline/            pipeline runs, ingestion tasks, run_pipeline command
     connectors/        base connector interface + one connector per source
   ml/                  model versions and predictions; m1.py (severity), m2.py (exploitation), m3.py
-                       (clustering of the threat groups) and the commands train_m1, score_m1,
-                       train_m2, score_m2, cluster_m3
+                       (clustering of the threat groups), m4.py (campaign alerts) and the commands
+                       train_m1, score_m1, train_m2, score_m2, cluster_m3, detect_m4
 warehouse/
   init/                database initialization (dw schema, Power BI read-only user)
   sql/                 constellation DDL + SQL refresh scripts (ELT) + OLAP queries
@@ -131,10 +131,11 @@ Open http://localhost:8000 and log in as `analyst1` or `ciso1`.
 | Vulnerability search | `/vulnerabilities/` | US03 |
 | Enriched CVE record: CVSS scores by provider, effective severity, EPSS, KEV, CWE, affected products | `/vulnerabilities/CVE-2024-3400/` (or a click on a search result) | US04 |
 | Threat groups of ATT&CK: aliases, techniques, software, cluster of similar groups (model M3) with the closest groups first | `/groups/`, `/groups/G0007/` | US17 |
+| Campaign alerts: malware families with a spike of new ThreatFox IOCs (model M4), the most new IOCs first; filters by family and period; counts only, no IOC value | `/campaigns/` | US18 (M4, #26) |
 | Watchlist and product aliases | `/watchlist/` | US07 |
 | Prioritized alerts: open alerts sorted by priority score, filters, status / assignee / comment, history, score explained | `/alerts/` | US11 |
 | Weekly remediation plan: the analyst selects open alerts and submits the plan, a CISO approves it or requests changes (log in as `ciso1`) | `/plans/` | US14 |
-| Model versions: task, algorithm, metrics and training date of each version; the administrator activates the version used for scoring, or the clusters shown for M3 (log in as `admin1`) | `/admin/ml/mlmodel/` | US15 |
+| Model versions: task, algorithm, metrics and training date of each version; the administrator activates the version used for scoring, the clusters shown for M3 or the thresholds of the campaign alerts (M4) (log in as `admin1`) | `/admin/ml/mlmodel/` | US15 |
 
 ## ETL pipeline
 
@@ -216,6 +217,16 @@ docker compose run --rm etl python manage.py cluster_m3 --activate         # clu
 ```
 
 The version and its metrics (silhouette, the same score on random matrices, cluster sizes and signatures) go to `ml_mlmodel`, the cluster of each group to `ml/models/m3_clustering_v<N>.joblib` (git-ignored) and, when the version is active, to `cti_threatgroup.cluster_id`. Without `--activate` the version is kept but not shown; activating a version in the admin writes its clusters. **Result (ATT&CK of December 2026):** 34 clusters of 152 groups, silhouette 0.054 against 0.033 on random matrices: the clusters reflect real similarities, but the structure is weak, so the console presents a cluster as a list of groups to compare, not as a proven family. The notebook `ml/notebooks/m3_clustering.ipynb` explains the choices and gives the clusters for the qualitative review with the supervisor.
+
+**Campaign alerts (#26, model M4).** M4 finds the days on which a malware family gets many more new IOCs than usual on ThreatFox, a possible campaign. For each family (a malware name: its Malpedia ids on several platforms are one family), the series of new IOCs per first-seen day; baseline = median of the 14 previous full days (at least 7), spread = median absolute deviation; a day is a spike when its score (IOCs − baseline) / (1.4826 × spread + 1) is at least 5, with at least 20 new IOCs and at least 3 times the baseline. Consecutive spike days of a family are one campaign alert. The first day of the ThreatFox history and the day of the latest run are partial and left out. Only counts are read: the IOC values are never loaded or shown (risk R9). Nothing is trained: a version is a set of thresholds, registered with the volume of alerts it gives and how that volume changes with the thresholds (there is no list of known campaigns, so no precision can be measured). The page *Campaign alerts* (`/campaigns/`, analysts and CISOs) lists the alerts, the most new IOCs first. Each pipeline run writes them again with the active version, on the whole history.
+
+```bash
+docker compose exec web python manage.py detect_m4 --activate         # first version, its alerts are written
+docker compose exec web python manage.py detect_m4 --min-iocs 50      # a stricter version, to compare in the admin
+docker compose exec web python manage.py detect_m4 --refresh          # alerts again with the active version
+```
+
+A day is scored after 7 full days of ThreatFox history (the API returns the last 7 days only, so the history grows from the first run). **Result (31 days of history, December 2026):** 67 campaign alerts, about 15 a week; the largest is VShell from 2 to 6 December (2,083 new IOCs, 1,644 on 4 December against 14 a day). With at least 50 new IOCs, 41 alerts. A spike can also be a batch of old IOCs sent by one ThreatFox contributor: the page says so. The prototype notebook `ml/notebooks/m4_ioc_spikes_prototype.ipynb` explains the method; the decision to build M4 is in [docs/decisions.md](docs/decisions.md).
 
 **Warehouse (UC21).** The last step of each run rebuilds the `dw` schema by SQL (constellation schema, read by Power BI). By hand, and the FR-20 queries:
 

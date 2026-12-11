@@ -1,0 +1,91 @@
+{% extends "accounts/base.html" %}
+{% load humanize %}
+{% block title %}Campaign alerts{% endblock %}
+{% block content %}
+<h1 class="tl-page-title">Campaign alerts</h1>
+<p class="tl-muted">Malware families that got many more new IOCs than usual on abuse.ch ThreatFox: a possible campaign
+  (model M4). Counts only: the IOCs themselves are never shown.</p>
+
+<section class="tl-panel p-4 mt-3">
+  {% if model %}
+  <p class="small mb-2"><span class="tl-label d-inline me-2">Detection</span>{{ model }}, {{ model.trained_at|date:"d M Y" }}:
+    a spike day has a score of at least {{ model.metrics.settings.min_score }}, at least {{ model.metrics.settings.min_iocs }}
+    new IOCs and {{ model.metrics.settings.min_ratio }} times the median of the {{ model.metrics.settings.window }} previous days.
+    Consecutive spike days of a family are one alert, updated at each pipeline run.</p>
+  <p class="small tl-muted mb-3">A spike can also be a batch of old IOCs sent by one ThreatFox contributor: check the family
+    and its threat types before acting.</p>
+  {% else %}
+  <p class="small tl-muted mb-3">No active M4 version yet: no campaign alert. An administrator runs
+    <code>python manage.py detect_m4 --activate</code>.</p>
+  {% endif %}
+  <form method="get" class="row g-3" role="search">
+    <div class="col-md-6">
+      <label for="q" class="form-label">Malware family</label>
+      <input type="search" id="q" name="q" value="{{ query }}" class="form-control" placeholder="e.g. VShell or Mirai">
+    </div>
+    <div class="col-md-4">
+      <label for="period" class="form-label">Alerts that ended in</label>
+      <select id="period" name="period" class="form-select">
+        {% for key, label in periods %}<option value="{{ key }}"{% if period == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2 d-flex align-items-end gap-2">
+      <button type="submit" class="btn btn-primary"><i class="bi bi-search"></i> Search</button>
+      <a class="btn btn-outline-light" href="{% url 'campaigns:list' %}">Clear</a>
+    </div>
+  </form>
+</section>
+
+<div class="d-flex justify-content-between align-items-baseline mt-4 mb-2">
+  <h2 class="h6 mb-0">{{ page.paginator.count }} campaign alert{{ page.paginator.count|pluralize }}, the most new IOCs first</h2>
+  {% if page.paginator.num_pages > 1 %}<span class="small tl-muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>{% endif %}
+</div>
+
+<section class="tl-panel overflow-hidden">
+  {% if rows %}
+  <div class="table-responsive">
+    <table class="table tl-table align-middle mb-0">
+      <thead>
+        <tr>
+          <th scope="col">Malware family</th>
+          <th scope="col">Days</th>
+          <th scope="col" class="text-end">New IOCs</th>
+          <th scope="col" class="d-none d-md-table-cell">Peak day</th>
+          <th scope="col" class="d-none d-lg-table-cell">Threat types</th>
+          <th scope="col" class="d-none d-lg-table-cell">IOC types</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for alert, threat_types, ioc_types in rows %}
+        <tr>
+          <td><span class="fw-semibold">{{ alert.family }}</span>
+            {% if alert.platforms %}<span class="tl-muted small d-block">{{ alert.platforms|join:", " }}</span>{% endif %}</td>
+          <td class="text-nowrap">{% if alert.days == 1 %}{{ alert.start_day|date:"d M Y" }}{% else %}{{ alert.start_day|date:"d M" }} to {{ alert.end_day|date:"d M Y" }}{% endif %}
+            <span class="tl-muted small d-block">{{ alert.days }} spike day{{ alert.days|pluralize }}</span></td>
+          <td class="text-end">{{ alert.iocs|intcomma }}</td>
+          <td class="d-none d-md-table-cell small">{{ alert.peak_iocs|intcomma }} on {{ alert.peak_day|date:"d M" }}
+            <span class="tl-muted d-block">usually {{ alert.peak_baseline|floatformat:"-1" }} a day</span></td>
+          <td class="d-none d-lg-table-cell small">{% for name, count in threat_types %}{{ name }} {{ count|intcomma }}{% if not forloop.last %}<br>{% endif %}{% endfor %}</td>
+          <td class="d-none d-lg-table-cell small">{% for name, count in ioc_types %}{{ name }} {{ count|intcomma }}{% if not forloop.last %}<br>{% endif %}{% endfor %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="p-4">
+    <h2 class="h6">No campaign alert</h2>
+    <p class="tl-muted mb-0">{% if total %}No alert matches this family or period. Try another period or clear the filters.{% elif model %}No family had a spike in the ThreatFox history loaded so far.{% else %}The alerts appear once an M4 version is active.{% endif %}</p>
+  </div>
+  {% endif %}
+</section>
+
+{% if page.paginator.num_pages > 1 %}
+<nav class="mt-3" aria-label="Pages of campaign alerts">
+  <ul class="pagination pagination-sm">
+    {% if page.has_previous %}<li class="page-item"><a class="page-link" href="?{{ query_string }}{% if query_string %}&amp;{% endif %}page={{ page.previous_page_number }}">Previous</a></li>{% endif %}
+    {% if page.has_next %}<li class="page-item"><a class="page-link" href="?{{ query_string }}{% if query_string %}&amp;{% endif %}page={{ page.next_page_number }}">Next</a></li>{% endif %}
+  </ul>
+</nav>
+{% endif %}
+{% endblock %}

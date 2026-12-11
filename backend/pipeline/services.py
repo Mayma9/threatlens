@@ -12,6 +12,7 @@ from alerts.priority import refresh_priority_scores
 from alerts.services import cve_watermark, generate_alerts
 from cti.models import Vulnerability
 from cti.services import refresh_effective_severity
+from ml.campaigns import detect_campaigns
 from ml.scoring import score_exploitation, score_severity
 
 from .connectors import REGISTRY
@@ -88,13 +89,14 @@ def run_pipeline(
                 stdout.write(f"{name}: error - {task.error_message.splitlines()[0]}")
 
     statuses = set(run.tasks.values_list("status", flat=True))
-    scoring_ok = alerts_ok = warehouse_ok = True
+    scoring_ok = alerts_ok = campaigns_ok = warehouse_ok = True
     if RunStatus.SUCCESS in statuses:
         scoring_ok = _score(stdout)  # UC19, before the effective severity that falls back on the prediction
         changed = refresh_effective_severity()  # FR-06, before the alerts that use it
         if stdout:
             stdout.write(f"effective severity: {changed} CVEs updated")
         alerts_ok = _generate_alerts(run, watermark, stdout)
+        campaigns_ok = _detect_campaigns(stdout)  # M4 (#26), on the whole ThreatFox history
         warehouse_ok = _refresh_warehouse(stdout)  # UC21: last step, after the data and the alerts
     if not statuses or statuses == {RunStatus.SUCCESS}:
         run.status = RunStatus.SUCCESS
@@ -102,7 +104,7 @@ def run_pipeline(
         run.status = RunStatus.FAILED
     else:
         run.status = RunStatus.PARTIAL
-    if run.status == RunStatus.SUCCESS and not (scoring_ok and alerts_ok and warehouse_ok):
+    if run.status == RunStatus.SUCCESS and not (scoring_ok and alerts_ok and campaigns_ok and warehouse_ok):
         run.status = RunStatus.PARTIAL
     run.ended_at = timezone.now()
     run.save()
@@ -125,6 +127,27 @@ def _score(stdout=None) -> bool:
         lambda result: f"{result.model} scored the exploitation probability of {result.scored} CVEs "
                        "published in the last 180 days and not in KEV", stdout)
     return severity_ok and exploitation_ok
+
+
+def _detect_campaigns(stdout=None) -> bool:
+    """Campaign alerts (M4, #26): spikes of new IOCs by malware family, with the active M4 version.
+
+    No active version: skipped. A failure makes the run PARTIAL; the previous campaign alerts stay in place
+    (they are replaced in one transaction).
+    """
+    try:
+        result = detect_campaigns()
+    except Exception as exc:  # noqa: BLE001 - logged, the loaded data stays valid
+        if stdout:
+            stdout.write(f"campaign alerts: FAILED - {type(exc).__name__}: {exc}")
+        return False
+    if stdout:
+        if result is None:
+            stdout.write("campaign alerts: no active M4 version, skipped (python manage.py detect_m4 --activate)")
+        else:
+            stdout.write(f"campaign alerts: {result.model} found {result.alerts} episodes, days up to "
+                         f"{result.last_full_day}")
+    return True
 
 
 def _score_with(score, model_name: str, train_command: str, done, stdout=None) -> bool:
